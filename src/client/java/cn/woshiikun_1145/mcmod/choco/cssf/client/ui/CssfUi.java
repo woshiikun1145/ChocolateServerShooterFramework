@@ -28,8 +28,9 @@ import org.lwjgl.opengl.GL30;
  * 【作用】CSSF 现代 GUI 底层绘制器：注册两个自定义 core shader（cssf:ui_blur 模糊采样、
  *         cssf:ui_rounded SDF 圆角矩形），提供全屏背景模糊与圆角矩形（可带描边）绘制方法。
  *         模糊实现（三步管线，与 Iris 光影兼容）：①捕获背景——在模糊调用的时点把主渲染
- *         目标颜色纹理实时拷贝到临时副本纹理（glCopyTexSubImage2D，规避"绘制目标与采样源
- *         同一纹理"的反馈环；实时捕获保证模糊背景永远与当前画面一致，无残留）；
+ *         目标颜色实时 blit 到临时副本纹理（专用 FBO 挂接副本纹理为写入目标，规避"绘制目标
+ *         与采样源同一纹理"的反馈环与 read buffer 隐式状态依赖；实时捕获保证模糊背景
+ *         永远与当前画面一致，无残留）；
  *         ②模糊着色——全屏四边形以模糊 shader 按屏幕 UV（gl_FragCoord/uScreenSize）采样
  *         副本纹理计算模糊；③合成——模糊结果即 GUI 背景（显式绑定主 framebuffer 为绘制
  *         目标，防 Iris 等改绑），其上层再绘制按钮文字等 UI 元素（由调用方渲染顺序保证）。
@@ -48,6 +49,11 @@ public final class CssfUi {
     private static int fbCopyTexture = -1;
     private static int copyWidth = 0;
     private static int copyHeight = 0;
+
+    // 副本纹理专用 blit 目标 FBO（挂接 fbCopyTexture 为颜色附件，惰性创建）
+    private static int copyFbo = -1;
+    // 捕获失败诊断日志只打一次（失败不影响运行，后续帧静默重试）
+    private static boolean captureFailureLogged = false;
 
     private CssfUi() {}
 
@@ -177,7 +183,13 @@ public final class CssfUi {
         }
     }
 
-    /** 拷贝指定 framebuffer 的颜色附件到副本纹理（尺寸变化时重建存储）。 */
+    /**
+     * 拷贝指定 framebuffer 的颜色附件到副本纹理（尺寸变化时重建存储）。
+     * 用 glBlitFramebuffer 代替 glCopyTexSubImage2D：后者依赖"READ 帧缓冲的 read buffer
+     * 状态"等隐式 GL 状态，在 Iris 禁用光影包等环境下会静默失败（GL 错误被吞 → 副本纹理
+     * 不更新 → 模糊层黑屏/残留旧帧）；blit 把读/写帧缓冲与读/写缓冲选择全部显式固定，
+     * 跨环境行为一致。失败时打一次诊断日志（GL 错误码 + READ 帧缓冲完整性）便于定位。
+     */
     private static void copyFramebufferTexture(Framebuffer fbo, int width, int height) {
         if (fbCopyTexture < 0) {
             fbCopyTexture = GL11.glGenTextures();
@@ -195,14 +207,54 @@ public final class CssfUi {
             copyWidth = width;
             copyHeight = height;
         }
-        // 副本纹理绑定在 0 号纹理单元（模糊 shader 的 Sampler0 默认采样单元）。
-        // 显式绑定主 framebuffer 为 GL_READ_FRAMEBUFFER：glCopyTexSubImage2D 从"当前绑定的
-        // 读取帧缓冲"拷贝，Iris 光影管线等环境可能绑定了自己的帧缓冲，不显式绑定会拷错来源
+        if (copyFbo < 0) {
+            // 专用 blit 目标 FBO：唯一颜色附件 = 副本纹理（创建一次，纹理尺寸变化无需重挂）
+            copyFbo = GL30.glGenFramebuffers();
+            GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, copyFbo);
+            GL30.glFramebufferTexture2D(GL30.GL_FRAMEBUFFER, GL30.GL_COLOR_ATTACHMENT0,
+                    GL11.GL_TEXTURE_2D, fbCopyTexture, 0);
+        }
+
+        // 副本纹理绑定在 0 号纹理单元（blit 写入经 FBO 附件，不受单元影响；顺便为后续模糊采样预热绑定）
         RenderSystem.activeTexture(GL13.GL_TEXTURE0);
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D, fbCopyTexture);
+        // 保存旧状态（blit 影响读写帧缓冲绑定、读/写缓冲选择，且受 scissor 裁剪）
         int previousReadFbo = GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING);
-        GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, fbo.fbo);
-        GL11.glCopyTexSubImage2D(GL11.GL_TEXTURE_2D, 0, 0, 0, 0, 0, width, height);
-        GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, previousReadFbo);
+        int previousDrawFbo = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
+        int previousReadBuffer = GL11.glGetInteger(GL11.GL_READ_BUFFER);
+        int previousDrawBuffer = GL11.glGetInteger(GL11.GL_DRAW_BUFFER);
+        boolean scissorEnabled = GL11.glIsEnabled(GL11.GL_SCISSOR_TEST);
+        try {
+            GL11.glDisable(GL11.GL_SCISSOR_TEST);
+            // 显式装配：读 = 主帧缓冲（当前画面），写 = 挂接副本纹理的专用 FBO
+            GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, fbo.fbo);
+            GL11.glReadBuffer(GL30.GL_COLOR_ATTACHMENT0);
+            GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, copyFbo);
+            GL11.glDrawBuffer(GL30.GL_COLOR_ATTACHMENT0);
+            // 清掉历史 GL 错误标记，保证下方错误码归属本次 blit
+            while (GL11.glGetError() != GL11.GL_NO_ERROR) {
+                // 清空错误队列
+            }
+            GL30.glBlitFramebuffer(0, 0, width, height, 0, 0, width, height,
+                    GL11.GL_COLOR_BUFFER_BIT, GL11.GL_NEAREST);
+            int error = GL11.glGetError();
+            if (error != GL11.GL_NO_ERROR && !captureFailureLogged) {
+                captureFailureLogged = true;
+                int readStatus = GL30.glCheckFramebufferStatus(GL30.GL_READ_FRAMEBUFFER);
+                Cssf.LOGGER.warn(
+                        "[CSSF - CssfUi] Blur capture failed: glError=0x{}, readFboStatus=0x{}, fboId={}, size={}x{} — 模糊背景将显示旧帧/黑屏，请将本日志反馈给开发者",
+                        Integer.toHexString(error), Integer.toHexString(readStatus), fbo.fbo, width, height);
+            }
+        } finally {
+            // 按绑定→缓冲顺序恢复：缓冲选择作用于"当前绑定"的帧缓冲，须先恢复绑定再恢复缓冲状态
+            GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, previousReadFbo);
+            GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, previousDrawFbo);
+            GL11.glReadBuffer(previousReadBuffer);
+            GL11.glDrawBuffer(previousDrawBuffer);
+            if (scissorEnabled) {
+                GL11.glEnable(GL11.GL_SCISSOR_TEST);
+            }
+        }
     }
 
     // ==================== 圆角矩形 ====================
