@@ -63,26 +63,29 @@ public final class LangUtil {
     }
 
     /*
-    此方法用于判断翻译键是否存在于翻译表中（原版语言表或兜底表任一命中即视为存在）
+    此方法用于判断翻译键是否存在于翻译表中（原版语言表或兜底表任一命中即视为存在）。
+    必须用 hasTranslation 而非 get(key)!=null 判断：原版 get(key) 在键缺失时返回键本身
+    （等价 get(key, key)），专用服务端上恒非 null，按 null 判断会误判"键存在"
     调用方：需要按键是否存在做分支判断的调用点（如按翻译键路由替代按译文内容匹配）
     参数：key 翻译键
     返回值：存在返回 true，否则 false
     */
     public static boolean hasKey(String key) {
-        return Language.getInstance().get(key) != null || Bundled.MAP.containsKey(key);
+        return Language.getInstance().hasTranslation(key) || Bundled.MAP.containsKey(key);
     }
 
     /*
-    此方法用于解析翻译模板：优先取原版语言表（客户端按所选语言解析、支持语言切换），
-    原版表未命中时回退到自加载的 zh_cn.json 兜底表（覆盖专用服务端场景）
+    此方法用于解析翻译模板：原版语言表命中（hasTranslation=true，客户端按所选语言解析、
+    支持语言切换）才取值；未命中时回退到自加载的 zh_cn.json 兜底表（覆盖专用服务端场景——
+    服务端默认 Language 实例只加载 en_us，且 get(key) 缺失时返回键本身，绝不能直接取值）
     调用方：本类 trs 方法
     参数：key 翻译键
     返回值：翻译模板字符串；两个来源均未命中时返回键本身（与原版缺失键行为一致）
     */
     private static String resolveTemplate(String key) {
-        String fromVanilla = Language.getInstance().get(key);
-        if (fromVanilla != null) {
-            return fromVanilla;
+        Language lang = Language.getInstance();
+        if (lang.hasTranslation(key)) {
+            return lang.get(key);
         }
         String fromBundled = Bundled.MAP.get(key);
         return fromBundled != null ? fromBundled : key;
