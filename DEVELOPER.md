@@ -27,7 +27,7 @@
 ## 1. 基本信息
 
 - **模组 ID**：`chocolateservershooterframework`（网络通道命名空间 `cssf`）
-- **MC 版本**：1.21.1 ｜ **Fabric Loader**：0.16.0+（`gradle.properties` 构建目标即最低要求，fabric.mod.json 自动展开 `>=0.16.0`）｜ **Fabric API**：0.115.6+1.21.1
+- **MC 版本**：1.21.1 ｜ **Fabric Loader**：0.16.0+（`gradle.properties` 构建目标即最低要求，fabric.mod.json 自动展开 `>=0.16.0`）｜ **Fabric API**：0.114.0+1.21.1
 - **形态**：服务端 + 客户端双端模组，**必须同版本同步部署**
 - **版本号来源**：`gradle.properties` 的 `mod_version` → Gradle processResources 展开到 `fabric.mod.json` → 运行时 FabricLoader 元数据读取（无硬编码版本常量），改版本只需改 `mod_version` 重新构建
 
@@ -40,20 +40,21 @@
 | `Cssf` | 主入口，注册网络包、命令、事件 |
 | `NetworkHandler` | 服务端网络分发，C2S 包处理与限频 |
 | `MatchManager` | 统一对局引擎：开局、记分、边界检测、结束、补位注册（`registerAndSetupPlayer`） |
-| `QueueManager` | 匹配队列（按 `mapId@mode` 复合键），开局条件判定、跨队列合并、补位流程；战队偏好多队分配；快速匹配引擎已提取为 `QuickMatchEngine`（持有快速队列与等待计时，经包私有回引用访问 QueueManager，公共 API 零变化） |
+| `QueueManager` | 匹配队列（按 `mapId@mode` 复合键），开局条件判定、跨队列合并、补位流程；战队偏好多队分配；快速匹配引擎已提取为 `QuickMatchEngine`（持有快速队列与等待计时，经包私有回引用访问 QueueManager，公共 API 零变化）：每秒 `tryQuickMatch` 优先直接开局 → 人数不足时并入目标地图的开局投票流程（随机候选图，可与其他队列合并发起，`MatchStartFlow.joinOrStartForMap`）→ 仍不足且超过 `quickTimeout` 进入 `tryReinforcement` 补位；单人快速匹配不发起投票直接开局；各模式开局投票未通过有 10 秒冷却（`modeVoteFailTime`，防每秒重发刷屏） |
+| `MatchStartFlow` | 匹配成功三步确认流程（地图队列与快速匹配共用）：①开局投票（10 秒，同意 > 资格人数/2 且 ≥2 通过；全员投完按多数；超时按反对；未通过广播 DONE 关闭客户端确认界面、记录 10 秒冷却）→ ②队伍偏好（T/CT/无偏好，10 秒超时无偏好，分队时预放置）→ ③名牌显示投票（显示/隐藏，10 秒超时弃票，显示票多则跳过开局后名牌投票）→ `startMatchFromQueue` 开局；实时票数随 `match_ready` 广播；流程中的玩家会阻塞快速匹配本秒的发起/合并尝试 |
 | `ClanManager` | 战队系统（config/cssf/data/clans.json 原子写盘）：创建/加入/退出/解散/转让/踢人/编辑；只影响分队偏好（同战队尽量同队），不影响 KD/击杀；徽标 base64 内容寻址 id（SHA-256 前 8 字节 hex，`getBadgeId`） |
 | `VoteManager` | 踢人投票、加时投票（含冷却与超时静默清理） |
 | `ConfigManager` | 配置加载/校验/落盘（原子写盘）、保存后全服广播 |
 | `InventoryManager` | 竞技模式存包/清包/恢复快照 |
 | `EquipmentManager` | 竞技模式默认装备发放、购买物品发放（双校验）；物品字符串解析统一委托 `util.ItemStrings`（主格式 **/give 格式** `id[minecraft:组件={...}] 数量`，兼容旧完整 SNBT/"id 数量"/纯 ID，**旧版 1.20 tag NBT 自动迁移为 1.21 components**：附魔→levels 映射、Unbreakable、display→custom_name/lore）；`parseAndBuild` 供 EconomyManager 扣费购买复用 |
 | `BombRoundManager` | 爆破模式回合状态机（gameType=BOMB）：多回合赛制（休闲先到 8 分/竞技 MR12+加时 BO6）、攻防转换（第 13 回合/加时第 4 回合）、回合重置（复活/装备/传送/C4 指派/拆弹器发放）、**第 1 回合全员清空进服背包/护甲/副手并发放默认装备（休闲、竞技一致）**、胜负判定（全歼/爆炸/拆除/超时，安放后 T 全灭不结束）、3 分钟重连宽限与整队离线挂起、加时继续投票回调 |
-| `EconomyManager` | 爆破图经济系统（价格=匹配内货币非服务器货币，全局可配 `GlobalConfig.BombEconomy`）：起始金 $800/上限 $16000/击杀 $300（休闲减半）/胜利金 3250·3500/败金 1400+连败×500 封顶 3400/安放·拆除个人 $300/T 存活未下包战败 0 败金；购买窗口判定（冻结+开局 20 秒、安放后禁买）与扣费购买（拆弹器 CT 专属、C4 禁购）；补位玩家懒初始化起始金 |
+| `EconomyManager` | 爆破图经济系统（价格=匹配内货币非服务器货币，全局可配 `GlobalConfig.BombEconomy`）：起始金 $800/上限 $16000/击杀 $300（休闲按倍率减半）/胜利金 3250·3500/败金 1400+连败×500 封顶 3400/安放·拆除个人 $300/T 存活未下包战败 0 败金；购买窗口判定（冻结+开局 20 秒、安放后禁买）与扣费购买（拆弹器 CT 专属、C4 禁购）；补位玩家懒初始化起始金；`addMoney` 入账时向在线玩家聊天提示实际到账金额（`gain_*` lang 键）；**退款**：`lastPurchases` 记录每人最近一次购买（价格/下标/物品 NBT 快照/是否拆弹器），`REFUND_ITEM` 撤回时精确组件匹配收回（背包/副手/盔甲顺序）并返款（不封顶），购买窗口关闭或结算后清空记录 |
 | `BombInteractionManager` | 爆破交互（每服务器 tick 推进）：安放（T 手持 c4 站包点内**长按右键/使用键**，plantTimeSeconds）与拆除（CT 2.5 格内长按右键，**持拆弹装备 tag `cssf_defuse_kit` 用 defuseKitSeconds / 裸拆 defuseSeconds**）；条件校验/中断/进度 action bar；C4 实体生成与按 matchId 清理；`/cssf debug allow_c4 to_be_planted_freely` 开启后跳过全部安放情境限制（任意位置/任意阵营/任意阶段/可重复安放，仅保留存活+手持 C4）；对局结束统一回收拆弹装备 tag |
 | `C4DamageCalculator`（bomb） | C4 爆炸伤害（《C4爆炸计算.md》模型，参数已 ÷5 到 MC 口径，全部在 `MapConfig.BombSettings` 可配）：双段线性距离衰减（dMax 51→dKill 20 @L1，→0 @L2）、脚/胸/头三采样点取最大、实心遮挡 0 伤/开口方块按 a0 泄漏穿透、背对减伤 dBack、向下取整；伤害以 `genericKill` 源**直接扣除（无视原版盔甲/爆炸保护/抗性/吸收）**；无破坏爆炸视觉 |
 | `item.ModItems` / `entity.ModEntities` | 自定义注册表（命名空间 `cssf`，非 MOD_ID）：`cssf:c4` 物品+实体（BombEntity：静止不可推、携带 matchId 隔离清理，挂在创造栏"战斗"；**对局内**由会话驱动倒计时，**对局外自由炸弹**归零先播 `c4_detonation` 引信音、播完 DETONATION_LEAD_MILLIS 后自爆——与对局内同口径，NBT 重载 fuseTicks=0 重置 1 tick 防卡死）。**拆弹装备不是物品**——持有状态 = 玩家 tag `cssf_defuse_kit`（`BombInteractionManager.DEFUSE_KIT_TAG`） |
 | `grenade.entity` / `grenade.item`（投掷物） | **投掷物系统移植自 CSG（CounterStrikeGrenades）1.5.2**（原始实现为 Forge 1.20.1 / Kotlin，已改写为 Fabric 1.21.1 / Java）：`GrenadeType` 枚举、`CounterStrikeGrenadeEntity` 基类与 HE/闪光/烟雾/燃烧/莫洛托夫/诱饵六类实体，`CounterStrikeGrenadeItem` 与六个物品（`cssf:hegrenade` / `flashbang` / `smokegrenade` / `incendiary` / `molotov` / `decoy`）；与 C4 共用 `ModItems` / `ModEntities` 注册（命名空间 `cssf`） |
 | `grenade.util.GrenadeSettings` / `GrenadeMath` / `GrenadeHooks` / `GrenadeDamageTypes` / `api.grenade.CSGrenadesAPI` | 投掷物参数与工具（全部为内置静态参数，不暴露配置界面）：`GrenadeSettings` 集中存放数值（投掷冷却 1000ms、强投 1.3 / 中投 1.0 / 弱投 0.4、烟雾半径 6 / 寿命 20s 等）；`GrenadeMath` 视线/距离/背对判定；`GrenadeDamageTypes` 自定义伤害类型；`CSGrenadesAPI` 供外部模组查询与触发投掷物 |
-| `PlayerDataManager` | 战绩记录（仅对局结束时记录一次）与档案持久化；`setMvpMusic` 校验并写入玩家 `mvpMusicName` 档案字段 |
+| `PlayerDataManager` | 战绩记录（仅对局结束时记录一次）与档案持久化；`recordMatchHistory` 对局结算为全体成员各写一条近局战绩（`MatchHistoryEntry`：时间/地图/模式/爆破/队伍/胜者/击杀/死亡/时长/比分/成员名单含头像绑定，上限 10 条随档案 Gson 持久化）；`setMvpMusic` 校验并写入玩家 `mvpMusicName` 档案字段 |
 | `MvpMusicManager` | MVP 判定与下发：死亡竞赛模式在 `MatchManager.endMatch` 后按"击杀最多→死亡少→随机"选 MVP（0 杀不播）；爆破模式在 `BombRoundManager.endRound` 后按胜负原因判定——CT 胜：拆除=拆弹者，歼灭/超时=回合击杀→伤害→随机；T 胜：C4 爆炸=回合击杀（并列取安放者）→伤害→随机，歼灭=击杀→伤害→随机。MVP 未选音乐或 `mvpMusicUrl` 为空时静默跳过；下发 `cssf:mvp_music`（含延迟：目标类 2500ms/歼灭类 1000ms/普通 0ms 与 bombMode 标记） |
 | `MatchScheduler` | 全局调度 tick，各 manager tick 用独立 try-catch 隔离异常 |
 | `EventListener` | 玩家加入（握手触发）、死亡重生（回出生点）、伤害（友伤判定）、断线清理 |
@@ -70,14 +71,19 @@
 | `ClientHandshakeState` | 握手状态机，全部功能的门禁 |
 | `ConfigDataCache` | 配置同步结果的客户端缓存（供界面渲染） |
 | `ConfigDiskCache` | 配置磁盘持久缓存（按服务器标识隔离；重连哈希一致免收全量配置） |
-| `MatchMenuScreen` | 匹配菜单（欢迎/匹配/队列/战队/履历/个性化/关于页，卡片背景 cover 裁剪渲染，关于页含仓库/问题反馈链接与"千万别点"彩蛋入口；**侧边栏标签栏可滚轮滚动**（悬停侧边栏滚动，小窗口高度不足时逐帧重定位按钮、滚出可视区隐藏、橙色标记同步偏移并钳制在侧边栏内不越界；欢迎/关于页长行自动换行不截断、关于页按钮内容区内居中、匹配页卡片宽度自适应压缩）；匹配页标题栏右侧依次为取消匹配/休闲模式/竞技模式按钮，已在队列时再次加入地图卡不关闭界面、由服务端 Toast 提示）；队列/战队/履历/个性化页由 QueueTabPanel / ClanTabPanel / ProfileTabPanel / PersonalizeTabPanel 渲染（履历页：上 1/3 自己履历 + 下 2/3 全服排行，可滚动，窄内容区自动隐藏 死亡/场次 列防左缘裁切，右上角下拉选择 K/D/胜率/总击杀排序） |
-| `QueueTabPanel` / `ClanTabPanel` / `ProfileTabPanel` / `PersonalizeTabPanel` | 队列状态页（own/clan/每图状态 + 渐变地图图）、战队页（列表/搜索/创建/详情/成员管理）、履历页（自己履历 + 全服排行）与个性化页（主题色 + QQ/B站头像绑定 + MVP 音乐选择：从服务端 `mvpMusicUrl` 索引加载曲目列表，支持停止试听/翻页/试听/选择/清除（**曲名放不下时滚动显示 marquee**），翻页下方显示资源预下载中提示，图标经 `UrlImageCache` 异步下载；页面支持滚轮滚动（内容区裁剪，控件滚出可视区自动隐藏）；窄窗口自适应（HEX 应用/恢复默认、头像平台/预览/保存/清除按钮右对齐内容区，MVP 音乐顶部按钮窄窗口时换到标题下方独立行，控制区滑块按剩余空间压缩）；底部"控制"区提供模组音效音量、MVP 音乐音量（0~400% 滑块+输入框）与下载线程数（1~32）） |
+| `MatchMenuScreen` | 匹配主菜单（现代深色 UI：居中悬浮 16:9 圆角面板 + 毛玻璃 + 打开/关闭缩放动画；顶部纯文字导航 **设置｜个性化｜队列｜匹配｜战队｜履历｜战绩** 7 项 + 滑动主题色下划线，未选标签时为欢迎页；切页/子页滑入渐显动画；窄面板导航间距五级阶梯自适应）：各页由 MatchTabPanel / QueueTabPanel / ClanTabPanel / ProfileTabPanel / HistoryTabPanel / PersonalizeTabPanel / SettingsTabPanel 渲染；自绘浮层输入框（`ModernTextField`）、模态弹窗（`PopupNotice`，毛玻璃+遮罩）、Toast 均由宿主按层级渲染（防文字穿透的批处理提交时序见 `CssfUi`）；removed() 停止 MVP 试听 |
+| `ui` 包（`CssfUi` / `ModernUi` / `UiAnimation` / `ModernTextField`） | 现代化 UI 基础设施：`CssfUi` 注册 `cssf:ui_blur` / `cssf:ui_box` 两个 core shader（毛玻璃=帧缓冲拷贝+13 采样模糊，输出 alpha=1；圆角矩形=SDF 抗锯齿）并提供 `drawConfiguredBlur`（按客户端 blurMode 分派：毛玻璃/高斯/均值/半透明遮罩/不模糊）与 `drawTextImmediate` 立即写屏工具；`ModernUi` 深/浅两套主题调色板（`applyTheme` 按界面模式切换）与控件绘制助手；`UiAnimation` 0~1 进度计时；`ModernTextField` 完全自绘输入框（立即管线渲染、静态唯一焦点、选区/剪贴板/IME、长文本可见窗口按字符测宽推进、字符级输入过滤器） |
+| `MatchTabPanel` | 匹配页：一级模式（休闲/竞技）+ 二级筛选（全部/爆破/死斗）双级导航（滑动下划线）；地图卡片多选（快速匹配互斥卡）+ 预设组合（ClientConfig 持久化）；右下大按钮空闲时为"开始匹配"、已在队列时替换为红色"取消匹配" |
+| `QueueTabPanel` / `ClanTabPanel` / `ProfileTabPanel` / `HistoryTabPanel` / `SettingsTabPanel` / `PersonalizeTabPanel` | 队列页（own/clan/快速匹配/每图状态 + 渐变地图图，整页滚动，滚动上限=内容高-可视高）、战队页（列表/搜索/创建/详情/成员管理）、履历页（自己履历 + 全服排行下拉排序）、**战绩页**（最近 10 场对局卡片，展开看队友/对手名单与头像，`HistoryCache` 缓存）、**设置页**（控制=音量/下载线程即时生效；显示=模糊模式下拉（5 种）+ 界面模式下拉（深/浅）；关于=仓库/问题反馈链接与"千万别点"彩蛋）、个性化页（主题色 HEX 过滤+补零校验 + QQ/B站头像绑定 + MVP 音乐卡片选择：翻页/试听/选择/清除，曲名 marquee，图标后台解码防切页卡顿） |
+| `MatchReadyScreen` | 匹配成功确认界面（覆盖式：可叠在任意界面之上，渲染 behind 界面+毛玻璃）：阶段①开局投票（立刻开局/稍后，实时票数与倒计时，投票后/未通过可关闭）、②队伍偏好（T/CT/无偏好）、③名牌投票（显示/隐藏）；收到 STEP_DONE 或流程结束时关闭；`userClosed` 标记防界面被重复弹开 |
 | `ClanCache` / `QueueStatusCache` / `LeaderboardCache` | 战队/队列状态/全服排行 JSON 缓存（clan_data / queue_status / leaderboard 包） |
 | `FaceCache` / `FaceImageCache` | 自己的头像绑定缓存（档案同步携带 avatarType/avatarId）与头像图片异步获取（QQ 拼接 qlogo 直链 / B站经 uapis 解析 face 直链，内存缓存 + 失败冷却；断线清空） |
-| `ClientConfig` | 客户端个性化配置 `config/cssf/client/config.json`（界面主题色 `themeColor` + MVP 音乐开关 `mvpMusicEnabled`（默认开）与音量 `mvpMusicVolume`（0~4，默认 0.7，100%=1）+ 模组音效音量 `soundEffectsVolume`（0~4，默认 1，经 `SoundSystemMixin` 缩放全部 cssf 命名空间 MC 音效）+ MVP 资源下载线程数 `downloadThreads`（1~32，默认 3，实时调整 `MvpMusicCache` 下载池并发），懒加载 + 原子落盘） |
+| `ClientConfig` | 客户端个性化配置 `config/cssf/client/config.json`（界面主题色 `themeColor` + 界面模式 `uiMode`（dark 默认/light）+ 模糊模式 `blurMode`（frosted_glass 默认/gaussian/box/mask/none）+ MVP 音乐开关 `mvpMusicEnabled`（默认开）与音量 `mvpMusicVolume`（0~4，默认 0.7，100%=1）+ 模组音效音量 `soundEffectsVolume`（0~4，默认 1，经 `SoundSystemMixin` 缩放全部 cssf 命名空间 MC 音效）+ MVP 资源下载线程数 `downloadThreads`（1~512，默认 3，实时调整 `MvpMusicCache` 下载池并发）+ 地图预设组合 `mapPresets`，懒加载 + 原子落盘） |
 | `BadgeCache` | 战队徽标两级缓存（badge 包按 badgeId 重组，落盘 `config/cssf/client/cache/badges/<id>.b64`；进服上报磁盘已有 id 服务端免重发；内存+磁盘均缺失时自动发 request_badge 补发；断线仅清内存，磁盘保留跨重连复用） |
 | `Base64ImageDecoder` | base64 图片 → GPU 纹理的健壮解码工具（data URI 前缀剥离/空白清理/MIME 降级/非 PNG 经 ImageIO 转换；地图卡片背景与战队徽标共用，`CardTexture` record 在此类中） |
 | `ToastManager` | 提示栏（NVIDIA 风格：深色横条 + 左侧主题色图标块白"！"，从右侧滑入 250ms ease-out → 停留 → 向右滑出 250ms ease-out；单条总宽 ≤ 窗口 1/3，超长自动换行；最多 5 条堆叠）：独立静态方法 `show(message[, durationMs])` 任意线程可调（同文案 3s 去重防刷屏），`dismiss(message)` 移除进行中提示；渲染两路——游戏内经 `HudRenderCallback`（CssfClient 注册，屏幕右上）、主菜单打开时由 MatchMenuScreen 在内容区右上渲染（二者互斥防重复）；已接管握手成功/失败/超时、正在握手/同步配置/配置同步成功/正在下载MVP音乐/MVP音乐下载完成/打开配置界面/配置已发送/刷新曲目清单/曲目清单加载失败/头像与MVP音乐保存清除反馈/已在队列或游戏中（原弹窗）、你已离开**队列（服务端 `deliverMessage` 支持 `TOAST:` 前缀路由，前缀由客户端 PopupPayload 接收器剥离）等提示；个性化页内联状态文字（setStatus/setMusicStatus）5 秒自动消失 |
+| `client/core/ClientModGuardian` + `ClientProtectionScreen` + `ScreenGuardianMixin` | **客户端保护模式**（镜像服务端 ModGuardian）：`ClientModGuardian.run/exec` 包装全部 S2C 接收器（~20 个）与客户端 tick/渲染/输入回调，任一入口抛出未捕获 Throwable → 控制台完整堆栈 + 写 `client_fatalerr.log`（客户端配置目录）+ 弹出 `ClientProtectionScreen`（错误摘要/堆栈/日志路径 + "快速重启 CSSF"按钮 + 关闭保持保护）；`ScreenGuardianMixin` 重定向 `Screen.wrapScreenError`（覆盖全部界面输入事件），CSSF 来源异常转保护模式、非 CSSF 原样重抛走原版崩溃；保护期间 `CssfClient` 按键仅提示不发包；"快速重启"清空客户端缓存、复位握手与同步状态、发 `request_config_sync("")` 全量同步后恢复功能（已知未覆盖：界面 render 循环异常非 wrapScreenError 路径仍会崩溃） |
+| `PopupScreen` / `PopupNotice` | 全局模态弹窗界面（无宿主界面时兜底，确定后返回原界面）与主菜单内嵌弹窗组件（打开缩放渐显/关闭渐隐动画、毛玻璃背景、输入拦截；MatchMenuScreen/ConfigScreen 以委托方式使用） |
 | `LastWordsScreen` + `WhyYouClickThis` | "千万别点"的遗言流程（不可取消：发送/算了/回车/ESC 均发送遗言；崩溃挂起为静态状态，由 CssfClient 每 tick 抛出；屏幕被其他模组顶号/断线顶掉时 `removed()` 兜底同样触发；被反崩溃模组吞掉异常则改用 `scheduleStop()` 强制退出） |
 | `ConfigScreen` | OP 配置界面（未保存修改时阻断被动同步刷新）：右侧分 **地图配置 / 全局配置** 两个标签页（各自独立滚动偏移，切换不丢失位置；全局页内再分装备/参数子标签），地图类型切换（DEATHMATCH/BOMB）、爆破包点编辑（名称/角点1/角点2 两点式长方体 + "在脚下添加包点"与逐行"取点2"可视化取点，仅 BOMB 图显示）、商店分类列编辑器（死亡竞赛图 5 列通用；爆破图 T 方与 CT 方两套独立配置各 4 列，共用 `addShopColumnEditor`，死亡竞赛图额外含限购列；旧单套配置打开时自动复制为两队初始值）、爆破图第 1 列附加商品编辑器（`addBombFirstColumnEditor`：首项拆弹装备固定不可编辑，仅编辑其后商品；边界惩罚字段仅在非爆破图显示）+ 购买页实时预览（`ShopPreviewWidget`，爆破图 CT/T 视角各一）、手持添加导出 **/give 格式**（`ItemStrings.fromStack`，含数据组件）、背景图（Base64 ≤327680 字符 / http(s) 图片 URL 无限制，保存时校验 + 物品ID 解析预警告）；`init()` 保留滚动偏移仅钳制（增删行不再跳回顶部），切换地图/重载时显式归零 |
 | `ShopScreen` + `ShopDataCache` | 商店界面与商品数据缓存：死亡竞赛图与爆破图统一 **5 列一页式网格**（列头编号+名称；商品格=图标/名称/价格；列内超出鼠标滚轮逐列滚动）。爆破图第 1 列固定"装备"列（首项拆弹装备仅 CT；其后为地图 `shopColumn1Items` 附加商品，服务端按队伍过滤后下发，未配置时 T 方为空列；第 2~5 列分类列按玩家队伍下发 T/CT 独立配置），顶部余额+购买窗口信息栏，余额不足/窗口关闭置灰；死亡竞赛图 5 列分类网格免费发放 |
@@ -95,6 +101,8 @@
 - **状态推送事件驱动**：队列/战队状态不轮询——客户端打开匹配主菜单时发 `request_queue_status{subscribe:true}` 订阅（关闭菜单在 `removed()` 发 false 退订），队列变化（加入/退出/开局/解散/补位）时服务端向订阅者推送 `queue_status` 快照（"匹配"页取消匹配按钮与"队列"页共用同一份快照）；战队任何变更（创建/加入/退出/解散/转让/踢人/编辑）时向全体在线成员推送 MINE 快照，**并重推队列快照**（队列快照的 clan 行依赖战队数据，否则"先匹配后入队"会显示旧状态）。
 - **战队成员字段**：clan_data 的成员含 `online`（在线状态）、`matchState`（"空闲"/"地图显示名-模式名"）与 `avatarType`/`avatarId`（头像绑定，服务端只存/发绑定，图片由各客户端自行获取），由服务端实时计算下发。
 - **原子写盘**：所有 JSON 保存均为临时文件 + `Files.move(ATOMIC_MOVE)`；加载失败（`JsonParseException`）绝不回写默认值覆盖用户文件。
+- **全模组文本 lang 化**：玩家可见文本统一经 `LangUtil`（`tr`=Text.translatable 场景；`trs`=String 管道场景）从 `assets/cssf/lang/zh_cn.json` 加载（ConfigScreen 例外，保持硬编码中文）；`trs` 优先查原版 Language 表（用 `hasTranslation` 判断命中——专用服务端默认语言表只有 en_us，键缺失时 `get(key)` 会返回键本身，不能用作判空），未命中回退自加载的 zh_cn.json 兜底；String 管道（deliverMessage/弹窗/JSON 快照）在服务端构建时即填充为最终文本，客户端解析零改动。逻辑比较串（模式名匹配、Toast 去重、回合原因 contains）两侧同键或保留字面量，详见 lang 化设计记录。
+- **消息提示四通道**：Toast=非模态瞬时提示（4 秒/3 秒去重/最多 5 条堆叠，主菜单/商店/配置界面打开时由宿主界面自绘防遮挡）、弹窗=模态强制告知（PopupPayload + PopupScreen/PopupNotice）、聊天栏=留痕可回看、ActionBar=瞬时进度（安放/拆除）；服务端 `deliverMessage` 支持 `TOAST:`/`POPUP:` 前缀路由。
 - **活跃对局保护**：活跃对局的地图禁止删除/修改（服务端 `handleConfigUpdate` 与 `/cssf data delete map` 校验 + 客户端弹窗提示）。
 - **快照保护**：`InventoryManager.saveInventory` 绝不覆盖未恢复的旧快照；恢复流程为"清背包 → 恢复 → 成功才删快照"。
 
@@ -129,6 +137,11 @@
 | `cssf:queue_status` | S2C | 队列状态快照（订阅制，变化时推送） |
 | `cssf:request_queue_status` | C2S | 队列状态订阅开关（打开匹配主菜单订阅、关闭菜单退订） |
 | `cssf:popup` | S2C | 弹窗通知（匹配菜单/配置界面内嵌弹窗，其他情况用全局弹窗界面 PopupScreen 承载、确定后返回原界面） |
+| `cssf:match_ready` | S2C | 匹配成功三步确认流程载荷（START_VOTE/TEAM/NAMETAGS/DONE + 实时票数；覆盖式弹窗 MatchReadyScreen） |
+| `cssf:match_history` | S2C | 自己的近 10 场对局战绩 JSON（战绩页打开时请求） |
+| `cssf:vote_hud` | S2C | 投票 HUD 面板（踢人/加时投票：START/UPDATE/END 事件 + 标题/发起人/实时票数/倒计时） |
+| `cssf:log_download` | S2C | 错误日志下发（`/cssf debug get_logs` 时把日志文件分片发送到执行者客户端落盘） |
+| `cssf:client_exception_test` | S2C | 客户端保护模式触发测试（空负载信号包，`/cssf debug exception_protect_test_client` 发送） |
 | `cssf:set_face` | C2S | 设置/清除自己的头像绑定（avatarType + avatarId；服务端校验后写入玩家档案并同步档案/战队/队列三处下发） |
 | `cssf:clan_hints` | S2C | 战队名+成员名提示快照（`cssf data get\|edit\|delete clan` 的 Tab 补全数据源；JOIN 与战队变更时推送） |
 
@@ -152,12 +165,15 @@
 **match_action**（C2S）：`enum action` + `string mapName(64B)` + `int team` + `string target(64B)`
 
 - `ActionType` 枚举（ordinal 序列化，**只能在末尾追加**）：
-  `JOIN_QUEUE, LEAVE_QUEUE, VOTE_YES, VOTE_NO, VOTE_OVERTIME, SELECT_TEAM, BUY_ITEM, REQUEST_PROFILE, REQUEST_SHOP, JOIN_QUICK, REQUEST_LEADERBOARD`
+  `JOIN_QUEUE, LEAVE_QUEUE, VOTE_YES, VOTE_NO, VOTE_OVERTIME, SELECT_TEAM, BUY_ITEM, REQUEST_PROFILE, REQUEST_SHOP, JOIN_QUICK, REQUEST_LEADERBOARD, PLANT_BOMB, DEFUSE_BOMB, REFUND_ITEM, MATCH_READY_TEAM, MATCH_READY_VOTE, MATCH_READY_START_VOTE, REQUEST_HISTORY`
 - `JOIN_QUEUE`：mapName=地图 ID（**不再接受 `quick` 伪地图 ID**，与真实地图名冲突已修复）；team=队伍偏好（1 红 / 2 蓝 / 其他=自动）；**target=模式**（`COMPETITIVE`/`CASUAL`，空或非法按竞技兜底）
 - `JOIN_QUICK`：快速匹配专用动作，mapName/team 空闲，**target=模式**（同上规则）；进入按模式独立的快速匹配队列
 - `BUY_ITEM`：mapName 空闲，team=商品下标
+- `REFUND_ITEM`：撤销本人最近一次购买（购买窗口内；服务端按 NBT 快照精确组件匹配收回物品并返款）
+- `MATCH_READY_TEAM` / `MATCH_READY_VOTE` / `MATCH_READY_START_VOTE`：匹配成功三步确认流程应答（target 见 `MatchReadyPayload` 步骤说明；超时由服务端按默认值推进）
 - `REQUEST_SHOP`：请求当前可购买的商品数据
 - `REQUEST_LEADERBOARD`：请求全服履历排行（履历页打开时发送；服务端以 `cssf:leaderboard` 分片回发）
+- `REQUEST_HISTORY`：请求自己的近 10 场对局战绩（战绩页打开时发送；服务端以 `cssf:match_history` 回发）
 
 **hud_data**（S2C）：`string mapName(64B)` + `int redKills` + `int blueKills` + `int remainingSeconds` + `bool inGame` + `varInt phase`（GamePhase ordinal）+ `string rosterJson(65536B)`。对局期间每秒广播（订阅式去重：内容不变跳过），结束时发 `inGame=false` 清除包。`remainingSeconds` 准备阶段=准备倒计时、战斗阶段=对局剩余秒数。`rosterJson` 为花名册 JSON（字段 u/n/t/k/d/lk/c/b/at/ai，详见 NETWORK.md），血量/存活由客户端本地读取。相关服务端新增：MatchSession 个人击杀/死亡/本条命击杀/上一条命击杀统计（EventListener 击杀与死亡事件写入）与玩家名缓存（setupPlayer 写入）。
 
@@ -220,8 +236,13 @@
 ```
 入队（mapId@mode 复合键；单一无队伍名单，仅做容量检查 = maxRed + maxBlue 之和）
   ──► 开局条件：该模式队列总人数 ≥ minRedPlayers + minBluePlayers
-  ──► 开局时才分配队伍（QuickMatchEngine.splitIntoTeams，与快速匹配共用分队核心）：
-        随机打乱 → 战队聚组 → 战队优先 + 人数平衡分队（遵守 maxRed/maxBlue）→ fixMinPlayers 修正两队最低人数
+  ──► 匹配成功三步确认流程（MatchStartFlow，地图队列与快速匹配共用）：
+        ①开局投票（10s，同意 > 资格人数/2 且 ≥2；未通过 → 播报+10s 冷却后自动重发）
+        ②队伍偏好（T/CT/无偏好，10s 超时无偏好）
+        ③名牌显示投票（显示/隐藏，10s 超时弃票；显示票多则跳过开局后名牌投票）
+        任一步骤玩家可关闭弹窗（按默认值推进）；流程中的玩家阻塞快速匹配发起
+  ──► 流程结束 startMatchFromQueue → 开局时才分配队伍（QuickMatchEngine.splitIntoTeams）：
+        随机打乱 → 战队聚组 → 战队优先 + 人数平衡分队（遵守 maxRed/maxBlue，尊重队伍偏好预放置）→ fixMinPlayers 修正两队最低人数
   ──► 同图竞技/休闲队列先到先得；开局成功后 dissolveQueuesForMap 解散该图全部剩余队列并提示玩家
   ──► startMatch（session.setCompetitive(queueMode)）
         竞技：InventoryManager 存包清包 + 发 defaultGear + 商店可用 + 友伤启用
@@ -229,11 +250,11 @@
   ──► 准备阶段（prepareTime）→ 计分/计时 → 结束
         胜负：KILLS 先达 targetKills / TIMER 到 maxDuration 击杀多者
         平局：tieRule = DRAW 直接结束 / OVERTIME 发起加时投票（全票通过延长）
-        结束：竞技恢复背包 + 传送原点；休闲仅传送原点；记录战绩（仅此时一次）
+        结束：竞技恢复背包 + 传送原点；休闲仅传送原点；记录战绩（含近局 MatchHistoryEntry，仅此时一次）
   ──► 地图进入 cooldownSeconds 冷却
 ```
 
-**快速匹配**：每秒尝试 → 优先搜未占用且不在冷却的地图直接开局 → 人数不足时与同模式地图队列合并（`tryStartWithOtherQueue`，合并后达两队最低人数之和即开）→ 超过 `quickTimeout` 秒进入补位。
+**快速匹配**：每秒尝试 → 优先搜未占用且不在冷却的地图直接开局 → 人数不足时并入目标地图的开局投票流程（`MatchStartFlow.joinOrStartForMap`：该图已有流程则并入可参与当期投票，无流程则合并发起，候选含同模式地图队列成员；单人快速匹配不发起投票直接开局）→ 仍不足且超过 `quickTimeout` 秒进入补位。
 
 **补位**：加入同模式进行中对局（需 `reinforceable: true`），遵守队伍平衡，统一走 `MatchManager.registerAndSetupPlayer()`；CONDITIONAL 补到该队最低人数，ALWAYS 补到该队满员（`maxRedPlayers`/`maxBluePlayers`；为 0 = 无上限的队把所有等待玩家全部补入）。冷却中的地图被快速匹配过滤。
 
@@ -249,12 +270,13 @@
 |---|---|---|
 | `config/cssf/configs/maps.json` | 地图配置 | 原子写盘；单条坏数据仅跳过该条 |
 | `config/cssf/configs/global.json` | 全局配置 | 原子写盘 |
-| `config/cssf/data/players/<player_uuid>.json` | 玩家档案（战绩 + 头像绑定 avatarType/avatarId + MVP 音乐名 mvpMusicName，逐玩家一文件，**进服即创建**） | 原子写盘；**损坏档案不加载、不覆盖**，玩家进服收到聊天警告，管理员修复后重启生效 |
+| `config/cssf/data/players/<player_uuid>.json` | 玩家档案（战绩 + 近局战绩 recentMatches（上限 10 条 MatchHistoryEntry）+ 头像绑定 avatarType/avatarId + MVP 音乐名 mvpMusicName，逐玩家一文件，**进服即创建**） | 原子写盘；**损坏档案不加载、不覆盖**，玩家进服收到聊天警告，管理员修复后重启生效 |
 | `config/cssf/data/bags/<player_uuid>.json` | 对局背包快照（逐玩家一文件） | 原子写盘；已有未恢复快照绝不被覆盖；损坏文件不加载、不覆盖、不删除；恢复 = 清背包 → 恢复 → 成功才删快照（null 字段保护），失败保留可重试；旧版单文件 `bags.json` 启动时自动迁移并重命名为 `bags.json.migrated` |
 | `config/cssf/data/clans.json` | 战队数据（名称/缩写/徽标 base64/队长/成员/上限） | 原子写盘；损坏时 `loadFailed` 拒绝一切战队变更（创建/加入/退出等全部返回错误提示）且绝不覆盖用户文件，管理员修复后重启生效 |
 | `config/cssf/debug/logs/fatalerr.log` | 保护模式错误日志（`ModGuardian.engage` 触发时追加写入；保护已启用后再次到达的未包装异常同样追加） | 每条记录含时间、入口位置、异常 `toString` 与完整堆栈；目录不存在自动创建；写盘失败仅记录控制台 WARN，不影响保护流程 |
 | `config/cssf/download/<服务器名>/<yyyyMMdd-HHmmss>/` | `/cssf debug get_logs` 的落盘副本目录 | 服务器名取存档关卡名（非法文件名字符替换为下划线，取不到时回退 `server`）；按 `fatalerr` / `latest` / `all` 复制 `fatalerr.log` 与 `logs/latest.log`；保护模式下仍可执行 |
-| **客户端** `config/cssf/client/config.json` | 客户端个性化配置（界面主题色 themeColor + MVP 音乐开关 mvpMusicEnabled / 音量 mvpMusicVolume（0~4）+ 模组音效音量 soundEffectsVolume（0~4）+ 下载线程数 downloadThreads（1~32）） | 懒加载 + 变更即原子落盘；损坏按默认值兜底 |
+| **客户端** `config/cssf/client/config.json` | 客户端个性化配置（界面主题色 themeColor + 界面模式 uiMode（dark/light）+ 模糊模式 blurMode（frosted_glass/gaussian/box/mask/none）+ MVP 音乐开关 mvpMusicEnabled / 音量 mvpMusicVolume（0~4）+ 模组音效音量 soundEffectsVolume（0~4）+ 下载线程数 downloadThreads（1~512）+ 地图预设 mapPresets） | 懒加载 + 变更即原子落盘；损坏按默认值兜底 |
+| **客户端** `config/cssf/download/<服务器地址>/<批次时间戳>/<文件名>` | `/cssf debug get_logs` 下发到执行者客户端的错误日志落盘（`cssf:log_download` 分片重组后写入；单机/局域网回退 `local`） | 分片越界/重复防御同配置同步口径；集齐才写盘 |
 | **客户端** `config/cssf/client/cache/mvp_music/<host_port>/music/<murmur3>.<ext>` 与 `.../<host_port>/cover/<murmur3>.<ext>` | MVP 音乐与图标磁盘缓存（按服务器隔离，音乐与图标分子目录，按内容 MurmurHash3_x86_32 命名） | `MvpMusicCache` 下载后校验哈希再 ATOMIC_MOVE 落盘；**配置同步完成即**拉取索引并 `prefetchAll` 后台预下载全部资源（不等界面打开/玩家点击；下载池并发=客户端配置 downloadThreads 1~32 默认 3，可实时调整；同资源等待者回调去重；失败弹 ToastManager 提示栏）；失败 60s 冷却；索引回退文件 `mvp_music/index_<murmur3(url)>.json` 存于 mvp_music 根目录 |
 | **客户端** `config/cssf/client/cache/config_files/<host_port>.json` | 配置磁盘缓存（核心配置 JSON + 哈希，按服务器隔离；标识中冒号等非法字符替换为下划线） | 哈希一致时重连免收全量配置；损坏/缺失静默降级为全量重拉 |
 | **客户端** `config/cssf/client/cache/badges/<host_port>/<badgeId>.b64` | 徽标磁盘缓存（内容寻址，按服务器隔离，逐徽标一文件） | 分片收齐即落盘；进服上报已知 id 服务端免重发；文件名经 hex16 白名单校验，损坏静默忽略 |
@@ -289,12 +311,19 @@
 | `/cssf data edit map <地图ID> <字段> <值>` | OP≥2 | 命令侧修改地图配置任意字段（改后经 ConfigManager 写盘并广播全服在线客户端）：标量与整数字段直接赋值（targetkills/maxduration/boundarywarningtime/minredplayers/minblueplayers ≥1，其余整数 ≥0）；enabled/reinforceable 接受 true/false/1/0；wincondition=KILLS\|TIMER、tierule=OVERTIME\|DRAW、reinforcementmode=CONDITIONAL\|ALWAYS；boundary/redboundary/blueboundary 用 6 整数 `<minX> <minY> <minZ> <maxX> <maxY> <maxZ>` 或 clear 清空（全 0=未配置回退公共）；redspawns/bluespawns 用 `add <x> <y> <z>` / `remove <序号>`（至少保留 1 个）/ 不可 clear；shopitems 用 `add <物品ID> [价格] [限购]`（末尾两个纯数字解析为价格与限购，支持 "xxx 64" 数量后缀但此时需同时给价格限购）/ `remove <序号>` / `clear`；id 改名（非 ENDED 对局占用时拒绝，与删除同一保护）查重；displayname/background 接受任意文本（background 支持 clear） |
 | `/cssf data edit global <字段> <值>` | OP≥2 | 命令侧修改全局配置（改后写盘并广播全服）：quicktimeout <秒≥1>；mvpmusicurl <http(s)://URL\|空>（MVP 音乐索引根 URL，空值清除，须 http/https 前缀）；gear set <槽位> <物品ID>（槽位与配置界面同口径：armor.head/chest/legs/feet/body、weapon.mainhand/offhand、container.0~35，兼容简写 head/chest/legs/feet/mainhand/offhand；物品ID 可含数量后缀或 SNBT）；gear remove <槽位>（跨写法等价匹配，`head` 可删 `armor.head` 条目）/ gear clear。gear set 按槽位等价键覆盖同槽旧配置（head 与 armor.head 视为同一槽，不产生重复条目） |
 | `/cssf data edit clan "<战队名>" <字段> <值>` | OP≥2 | 修改战队字段：name / abbr / limit（人数上限）/ leader（转让队长，支持离线成员）/ badge（URL、base64 ≤48KiB 或 clear 清空；游戏内命令 256 字符上限，超长 base64 经服务器控制台输入；改后写盘并推送成员客户端）。**战队名含空格必须加引号**（string() 原生引号解析）；**引号内名字首尾不得有空白**（`" Team Kun"` 不合法）。Tab 补全：引号输入 → `"完整名"`；字段（裸词）→ 值（leader=成员名、badge=clear、limit=常用数字） |
-| `/cssf debug match_info_hud <t\|f>` | OP≥2 | 调试：强制显示/关闭比赛信息栏（屏幕顶部中央，淡入约 1 秒）。**仅作用于执行者自己的客户端**（信息栏为客户端显示，仅限游戏内玩家执行，不影响其他玩家）。开启后立即向执行者推送一次，此后每秒向其推送首个活跃对局的 HUD；无活跃对局时向执行者发调试预览计分板（地图名"HUD 调试预览"+ 0:0 + 90 秒倒计时，仅中央计分板无队伍卡片，验证显示链路）；关闭时立即向执行者发清空包（inGame=false）复位其 HUD |
+| `/cssf debug hud_test match_info_hud <t\|f>` | OP≥2 | 调试：强制显示/关闭比赛信息栏（屏幕顶部中央，淡入约 1 秒）。**仅作用于执行者自己的客户端**（信息栏为客户端显示，仅限游戏内玩家执行，不影响其他玩家）。开启后立即向执行者推送一次，此后每秒向其推送首个活跃对局的 HUD；无活跃对局时向执行者发调试预览计分板（地图名"HUD 调试预览"+ 0:0 + 90 秒倒计时，仅中央计分板无队伍卡片，验证显示链路）；关闭时立即向执行者发清空包（inGame=false）复位其 HUD |
+| `/cssf debug hud_test <mvp_banner\|victory_banner> <t\|f>` | OP≥2 | 调试：非对局时显示/关闭 HUD 横幅（演示数据：胜利横幅"T 胜利/回合结束"，MVP 横幅 Steve + 演示曲目；经 PopupPayload 的 HUDTEST: 前缀通道下发执行者） |
+| `/cssf debug hud_test match_succeeded` | OP≥2 | 调试：对执行者单人模拟匹配成功后的确认界面（跳过开局投票，从队伍偏好到名牌投票到加入对局播报；结算只播报不真正开局），用于预览 MatchReadyScreen 各阶段界面 |
+| `/cssf debug hud_test vote` | OP≥2 | 调试：向执行者客户端发送一个模拟投票 HUD 面板（30 秒本地倒计时，到时自动按未通过滑出，无需服务端清理） |
+| `/cssf debug item_parse_test <物品串>` | OP≥2 | 调试：物品字符串解析校验（等价 /give 格式），解析成功直接发放到执行者背包 |
+| `/cssf debug audio_test <c4_defuse\|c4_explosion\|t_win\|ct_win>` | OP≥2 | 调试：模拟战局对应情形下的完整播报序列（非定位试听给执行者） |
 | `/cssf debug bandwidth start\|stop\|get\|view` | OP≥2 | 调试：服务器带宽记录（Netty 管线最外侧字节计数器，统计每个连接加密压缩后的线路字节，含原版与模组全部流量；玩家 JOIN 时注入）。start=清零并开始逐秒采样；stop=停止并返回时长/总量/峰值汇总；get=当前最近 1 秒出/入站速率；view=总量/均值/峰值摘要 + 最近 15 条逐秒样本。采样线程为常驻 1Hz 守护线程 |
-| `/cssf debug exception_protect_test [confirm]` | OP≥2 | 调试：全局异常保护链路测试（**危险操作，两步确认**）。不带参数=发起（发出警告并开启 30 秒确认窗口）；`confirm`=窗口内确认后从执行器抛出人为测试异常，经本命令的 guard 包装走与生产完全相同的保护链路（ModGuardian.engage → 控制台完整堆栈 → 写入 `config/cssf/debug/logs/fatalerr.log` → 全服公屏错误摘要 → 活跃对局强制结算 → 模组停用，服务器不崩）。保护已启用时被 guard 拦截并提示；重启服务器恢复 |
+| `/cssf debug exception_protect_test_client` | OP≥2 | 调试：向执行者客户端发送测试异常触发包，走**客户端保护模式**完整流程（控制台堆栈 + `client_fatalerr.log` + 保护弹窗 + 快速重启选项），不崩溃游戏。仅限游戏内玩家执行 |
+| `/cssf debug restart_cssf` | OP≥2 | 调试：**仅保护模式可用**——强制重启模组服务（解除保护、重载配置与数据），服务器本体无需重启 |
+| `/cssf debug exception_protect_test [confirm]` | OP≥2 | 调试：全局异常保护链路测试（**危险操作，两步确认**）。不带参数=发起（发出警告并开启 30 秒确认窗口）；`confirm`=窗口内确认后从执行器抛出人为测试异常，经本命令的 guard 包装走与生产完全相同的保护链路（ModGuardian.engage → 控制台完整堆栈 → 写入 `config/cssf/debug/logs/fatalerr.log` → 全服公屏错误摘要 → 活跃对局强制结算 → 模组停用，服务器不崩）。保护已启用时被 guard 拦截并提示；重启服务器恢复（或用 `/cssf debug restart_cssf`） |
 | `/cssf debug allow_c4 to_be_planted_freely <t\|f>` | OP≥2 | 调试：允许/不允许**任何情况下安放 C4**——对局内跳过全部情境限制（任意位置/任意阵营/任意阶段/可重复安放）；**对局外也可安放**（生成自由炸弹实体：matchId 为空、fuseTicks 自行倒计时、归零先播 c4_detonation 引信音、播完 DETONATION_LEAD_MILLIS 后自爆对附近全员结算伤害，可由任意玩家长按右键拆除，引信窗口内被拆则不爆）。仅内存态开关，重启恢复默认（关闭）；对局外安放/拆除进度存 BombInteractionManager 独立内存表，拆除时间同样按拆弹装备 tag 判定 |
 | `/cssf debug read_errs` | OP≥2 | 调试：读取服务端日志 `logs/latest.log` **末尾 256KB**（尾部截读，不整读超大日志），解析最近 **3 条 ERROR** 条目按"最新在前"输出——时间 + 线程 + 消息（超长截 256 字符）；堆栈/续行只提示行数不逐行输出。支持控制台执行；文件缺失/不可读/无 ERROR 均有明确提示。行格式按 latest.log 的 `[HH:mm:ss] [线程/级别]: 消息` 识别，堆栈行（非该格式）归入上一条目计数 |
-| `/cssf debug get_logs <fatalerr\|latest\|all>` | OP≥2 | 调试：把错误日志复制到 `config/cssf/download/<服务器名>/<yyyyMMdd-HHmmss>/`（fatalerr=`config/cssf/debug/logs/fatalerr.log`，latest=`logs/latest.log`，all=两者）。**保护模式启用后仍可用**（仅复制文件，不受功能停用拦截）；无匹配文件时提示"保护模式可能尚未触发"；Tab 补全三种目标 |
+| `/cssf debug get_logs <fatalerr\|latest\|all>` | OP≥2 | 调试：把错误日志复制到服务端 `config/cssf/download/<服务器名>/<yyyyMMdd-HHmmss>/`（fatalerr=`config/cssf/debug/logs/fatalerr.log`，latest=`logs/latest.log`，all=两者），**并经 `cssf:log_download` 分片下发到执行者客户端落盘**（`config/cssf/download/<服务器地址>/<批次时间戳>/<文件名>`，仅限游戏内玩家）。**保护模式启用后仍可用**（仅复制/发送文件，不受功能停用拦截）；无匹配文件时提示"保护模式可能尚未触发"；Tab 补全三种目标 |
 
 玩家可用命令见 [README.md](README.md) §五。
 
@@ -331,7 +360,7 @@
 | `bombsites` | 数组 | [] | 包点 `{"name","x1","y1","z1","x2","y2","z2"}`：两角点定义的**长方体**（三轴取 Min/Max 含边判定，填反自动交换；旧版 `{"name","x","y","z","radius"}` 中心+半径格式由 ConfigManager.loadMaps 自动迁移为两点式，下次保存落盘新格式） |
 | `backgroundBase64` | string | "" | 卡片背景图（PNG 的 Base64） |
 
-`global.json`：`quickTimeout`（快速匹配超时秒数，唯一全局对局参数）、`defaultGear`（竞技默认装备 `{"slot","itemId"}`）、`mvpMusicUrl`（MVP 音乐云端索引根 URL，`http://` 或 `https://`，留空禁用）。slot 与配置界面校验器同口径：`armor.head/chest/legs/feet/body` 或 `container.0~container.35`（`/item replace entity` 语法）；同时兼容简写 `head/chest/legs/feet/mainhand/offhand` 与 `weapon.mainhand/offhand`（`EquipmentManager.applyToSlot` 全部识别：armor.* 映射对应盔甲槽、weapon.* 映射主手/副手、container.N 替换主背包 N 号槽、armor.body 玩家无该槽位进背包/掉落、未知槽位塞背包或掉落；slot 为 null/空串的条目跳过）。
+`global.json`：`quickTimeout`（快速匹配超时秒数）、`defaultGear`（竞技默认装备 `{"slot","itemId"}`）、`mvpMusicUrl`（MVP 音乐云端索引根 URL，`http://` 或 `https://`，留空禁用）、`bombEconomy`（爆破图经济参数对象，CS 标准默认值，配置界面"经济"子标签与 Gson 均可编辑）：`startMoney`(800)/`maxMoney`(16000)/`killReward`(300)/`plantReward`(300)/`defuseReward`(300)/`winBonusElimination`(3250)/`winBonusObjective`(3500)/`loseBonusBase`(1400)/`loseBonusStep`(500)/`loseBonusMax`(3400)/`buyWindowSeconds`(20)/`defuserPrice`(400)/`casualMoneyMultiplier`(0.5，0~1 休闲奖励倍率，非法值回退 0.5)。slot 与配置界面校验器同口径：`armor.head/chest/legs/feet/body` 或 `container.0~container.35`（`/item replace entity` 语法）；同时兼容简写 `head/chest/legs/feet/mainhand/offhand` 与 `weapon.mainhand/offhand`（`EquipmentManager.applyToSlot` 全部识别：armor.* 映射对应盔甲槽、weapon.* 映射主手/副手、container.N 替换主背包 N 号槽、armor.body 玩家无该槽位进背包/掉落、未知槽位塞背包或掉落；slot 为 null/空串的条目跳过）。
 
 ## 9. 日志规范
 
@@ -367,6 +396,13 @@
 - 保护模式启用后 admin 仍可用 `/cssf debug get_logs <fatalerr|latest|all>` 取出错误日志，或 `/cssf debug read_errs` 查看 latest.log 最近的 ERROR；
 - 秒级调度不再逐任务吞异常——任一子系统异常即进入保护模式，避免带病运行；
 - 停服保存（SERVER_STOPPING）为独立 try/catch：单项保存失败不跳过另一项（停服阶段保护模式无意义）。
+
+**客户端保护模式**（`client/core/ClientModGuardian`，与服务端对等的镜像实现）：
+
+- 全部 S2C 网络接收器（统一经 `exec` 入口）、客户端 tick、HUD 渲染回调、投掷物 tick/输入/渲染等入口均经 `run` 包装；界面输入事件经 `ScreenGuardianMixin` 重定向 `Screen.wrapScreenError`（CSSF 来源异常转保护、非 CSSF 原样重抛）；
+- 任一入口抛出未捕获 Throwable → 控制台完整堆栈 + 追加写客户端配置目录的 `client_fatalerr.log`（与服务端 `fatalerr.log` 分开）+ 弹出 `ClientProtectionScreen`（错误位置/摘要/堆栈前 5 行/日志路径，"快速重启 CSSF"主题色按钮 + "关闭"保持保护）；
+- 保护期间模组功能停用（按键仅提示不发包、接收器直接跳过）；"快速重启"清空客户端缓存（HUD/各 Cache/徽标/头像/MVP 音乐）→ 复位哈希握手与分片缓冲 → 本会话已验证版本直接恢复开关 → 发 `request_config_sync("")` 全量同步 → 关闭保护界面，无需重进服务器；
+- 可用 `/cssf debug exception_protect_test_client` 触发一次真实链路测试（不崩溃游戏）。已知未覆盖：界面 render 循环异常（不经 `wrapScreenError` 的路径）仍会崩溃。
 
 ---
 

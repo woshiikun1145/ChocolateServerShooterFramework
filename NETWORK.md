@@ -35,8 +35,8 @@ CSSF 网络层基于 **Fabric Networking API v1**（`fabric-networking-api-v1`�
 │  [客户端侧]                                  [服务端侧]                                │
 │  CssfClient                                  Cssf                                     │
 │    └─ ClientNetworkHandler.register()          └─ NetworkHandler.register()           │
-│         │  S2C 接收器 ×12                          │  Codec 注册（S2C×12 + C2S×9）     │
-│         │  ClientPlayConnectionEvents              │  C2S 接收器 ×8                   │
+│         │  S2C 接收器 ×20                          │  Codec 注册（S2C×20 + C2S×10）     │
+│         │  ClientPlayConnectionEvents              │  C2S 接收器 ×10                   │
 │         │  ClientTickEvents（握手超时）             │  ServerPlayConnectionEvents      │
 │         └─ 发送：ClientPlayNetworking.send         └─ 发送：ServerPlayNetworking.send  │
 │                                                                                       │
@@ -71,8 +71,8 @@ CSSF 网络层基于 **Fabric Networking API v1**（`fabric-networking-api-v1`�
 
 | 侧 | 注册 |
 |---|---|
-| `playS2C()` ×15 | `hud_data` `match_status` `config_sync` `config_meta` `open_config_screen` `player_profile` `leaderboard` `handshake_s2c` `shop_data` `clan_data` `queue_status` `popup` `badge` `clan_hints` `mvp_music` |
-| `playC2S()` ×10 | `match_action` `config_update` `request_config_sync` `handshake_c2s` `clan_action` `request_queue_status` `request_badge` `badge_known` `set_face` `set_mvp_music` |
+| `playS2C()` ×20（核心） | `hud_data` `match_status` `config_sync` `config_meta` `open_config_screen` `player_profile` `leaderboard` `log_download` `client_exception_test` `handshake_s2c` `shop_data` `clan_data` `queue_status` `match_ready` `match_history` `popup` `badge` `clan_hints` `mvp_music` `vote_hud`（另有投掷物移植的 S2C 包 4 个，见其自有文档） |
+| `playC2S()` ×10（核心） | `match_action` `config_update` `request_config_sync` `handshake_c2s` `clan_action` `request_queue_status` `request_badge` `badge_known` `set_face` `set_mvp_music`（另有投掷物 `grenade_thrown` C2S 包） |
 
 **接收器注册**（只需数据流向的接收侧）：
 
@@ -134,7 +134,7 @@ Fabric Networking 的接收回调在 **Netty IO 线程**执行，**不在主线�
 | `cssf:config_meta` | S2C | JOIN 哈希握手首包 / 哈希匹配回应 / 全量随行 / 保存广播随行 | 小包（哈希 + inUseMaps，约百字节） |
 | `cssf:config_update` | C2S | OP 在配置界面点保存 | 每次提交 N 片 |
 | `cssf:request_config_sync` | C2S | JOIN 哈希握手回应 / 打开配置界面 / 点"重新加载"（携带客户端缓存哈希，服务端一致时免全量） | 限频 2 次/秒/人 |
-| `cssf:match_action` | C2S | 入队/快速匹配/退队/投票/购买/请求履历/请求全服排行/请求商店 | 玩家操作驱动 |
+| `cssf:match_action` | C2S | 入队/快速匹配/退队/投票/购买/退款/匹配确认流程应答/请求履历/请求战绩/请求全服排行/请求商店 | 玩家操作驱动 |
 | `cssf:match_status` | S2C | 对局状态消息广播 | 事件驱动 |
 | `cssf:hud_data` | S2C | 对局期间每秒推送（含结束清除包）；调试 `/cssf debug match_info_hud t` 开启时也向非对局玩家推送（镜像首个活跃对局或发调试预览计分板） | 1 次/秒/人 |
 | `cssf:clan_hints` | S2C | 战队名+成员名提示快照（`{"战队名":["成员",...]}`），供客户端 `/cssf data get\|edit\|delete clan` 的 Tab 补全（provider 在客户端执行，战队数据只在服务端） | 玩家 JOIN + 战队变更（ClanManager.save 落盘点）全服广播 |
@@ -151,6 +151,11 @@ Fabric Networking 的接收回调在 **Netty IO 线程**执行，**不在主线�
 | `cssf:request_badge` | C2S | 徽标缓存缺失请求（客户端收 MINE/DETAIL 后内存+磁盘均无该 badgeId 时请求补发） | 极低频 |
 | `cssf:badge_known` | C2S | 客户端进服上报磁盘缓存已有的徽标 id 列表，服务端加入该玩家"已下发"集合（跳过重发） | 每次进服 1 次（有缓存才发） |
 | `cssf:set_face` | C2S | 设置/清除自己的头像绑定（个性化页保存/清除按钮；服务端校验 qq/bili 平台 + 纯数字 ID） | 玩家操作驱动 |
+| `cssf:match_ready` | S2C | 匹配成功三步确认流程载荷（START_VOTE 开局投票 / TEAM 队伍偏好 / NAMETAGS 名牌投票 / DONE 结束；实时票数随 START_VOTE 携带） | 流程推进/投票更新事件驱动 |
+| `cssf:match_history` | S2C | 自己的近 10 场对局战绩 JSON（战绩页打开时请求，服务端下发后成员头像绑定覆盖为当前档案值） | 极低频（打开战绩页） |
+| `cssf:vote_hud` | S2C | 投票 HUD 面板（踢人/加时投票：START/UPDATE/END 事件 + 标题/发起人/实时票数/倒计时/我的投票） | 投票事件驱动 |
+| `cssf:log_download` | S2C | 错误日志下发（`/cssf debug get_logs` 时分片发送到执行者客户端落盘） | 管理员操作驱动 |
+| `cssf:client_exception_test` | S2C | 客户端保护模式触发测试信号（空负载，客户端收到后走保护模式完整流程） | 调试命令驱动 |
 | `cssf:set_mvp_music` | C2S | 设置/清除自己的 MVP 音乐（个性化页选择/清除；服务端校验音乐名 ≤256 字节 UTF-8，写档案后回发 player_profile） | 玩家操作驱动 |
 | `cssf:mvp_music` | S2C | MVP 音乐播放通知（对局结算/爆破回合结束后服务端判定 MVP 并下发；客户端按 `delayMs` 延迟后展示提示并播放音乐） | 事件驱动（每回合/每局最多一次） |
 
@@ -165,7 +170,7 @@ Fabric Networking 的接收回调在 **Netty IO 线程**执行，**不在主线�
 | `team` | int(4B) | — | JOIN_QUEUE：1 红/2 蓝/其他=自动（服务端把非 1/2 归一为 0，防客户端注入任意整数）；BUY_ITEM：忽略 |
 | `target` | string | 64B | JOIN_QUEUE / JOIN_QUICK：模式 `COMPETITIVE`/`CASUAL`（空/非法按竞技兜底）；其余动作空闲 |
 
-`ActionType` ordinal 表：`JOIN_QUEUE=0, LEAVE_QUEUE=1, VOTE_YES=2, VOTE_NO=3, VOTE_OVERTIME=4, SELECT_TEAM=5, BUY_ITEM=6, REQUEST_PROFILE=7, REQUEST_SHOP=8, JOIN_QUICK=9, REQUEST_LEADERBOARD=10, PLANT_BOMB=11, DEFUSE_BOMB=12`
+`ActionType` ordinal 表：`JOIN_QUEUE=0, LEAVE_QUEUE=1, VOTE_YES=2, VOTE_NO=3, VOTE_OVERTIME=4, SELECT_TEAM=5, BUY_ITEM=6, REQUEST_PROFILE=7, REQUEST_SHOP=8, JOIN_QUICK=9, REQUEST_LEADERBOARD=10, PLANT_BOMB=11, DEFUSE_BOMB=12, REFUND_ITEM=13, MATCH_READY_TEAM=14, MATCH_READY_VOTE=15, MATCH_READY_START_VOTE=16, REQUEST_HISTORY=17`
 
 > 快速匹配走专用 `JOIN_QUICK` 动作，不再以 `"quick"` 伪地图 ID 复用 `JOIN_QUEUE`（否则真实地图 ID 恰为 `quick` 时会被劫持进快速队列）。
 > **爆破交互（PLANT_BOMB=11 / DEFUSE_BOMB=12，阶段③）**：客户端每 tick 检测按键状态（安放=手持 `cssf:c4` + 右键（使用键）按住；拆除=3 格内有 `cssf:c4` 实体 + 右键按住），**按住状态翻转时**才发 `target="start"/"stop"`（不刷包）。`mapName`/`team` 空闲。服务端 `BombInteractionManager` 校验对局/阵营/包点或炸弹范围/阶段后逐 tick 累计进度（进度与条件校验全在服务端，客户端仅上报按键状态翻转）。
@@ -205,11 +210,21 @@ Fabric Networking 的接收回调在 **Netty IO 线程**执行，**不在主线�
 
 **`cssf:mvp_music`（S2C）**：`string mvpName(64B)` + `string musicName(256B)` + `varInt delayMs` + `bool bombMode`——MVP 音乐播放通知。`mvpName` 为 MVP 玩家显示名；`musicName` 为其选择的音乐名；`delayMs` 为客户端延迟展示/播放的毫秒数（爆破目标类回合结束 2500ms，歼灭类 1000ms，死亡竞赛模式结算 0ms）；`bombMode` 区分展示位置（true=爆破→信息栏 HUD 下方金色提示；false=普通→聊天栏）。客户端收到后：① 从 `global.mvpMusicUrl` 加载索引、按 musicName 查找曲目；② 确保音乐文件已缓存（MurmurHash3_x86_32 校验下载）；③ 到 delayMs 后展示提示文案 `正在播放【mvpName】的MVP音乐【作者 - 音乐名】` 并播放（受 `mvpMusicEnabled`/`mvpMusicVolume` 客户端配置控制，JLayer 解码 MP3 → SourceDataLine 输出）。MVP 玩家未选音乐或曲目未找到时静默跳过。
 
+**`cssf:match_ready`（S2C）**：`string step(16B)` + `string mapName(128B)` + `string modeName(32B)` + `varInt remainingSeconds` + `varInt yesVotes` + `varInt noVotes` + `varInt totalVoters`。step ∈ `START_VOTE`（开局投票）/`TEAM`（队伍偏好）/`NAMETAGS`（名牌投票）/`DONE`（流程结束，必发——客户端确认界面仅收到 DONE 才关闭，防界面僵死）；mapName/modeName 为地图/模式显示名（DONE 时空）；票数三字段仅 START_VOTE 携带实时值（每张有效票广播更新），其余步骤 0。对应 C2S 应答走 `match_action` 的 `MATCH_READY_START_VOTE`（YES/NO）/`MATCH_READY_TEAM`（T/CT/NONE）/`MATCH_READY_VOTE`（SHOW/HIDE），超时由服务端按默认值推进（反对/无偏好/弃票）。客户端接收器在**任意界面下覆盖打开** MatchReadyScreen（不丢弃流程包，修复主菜单打开时收不到流程的问题）；用户手动关闭后 `userClosed` 置位，本流程后续更新不再重开（服务端按默认值推进）。
+
+**`cssf:match_history`（S2C）**：`string json(65536B)`——`{"matches":[...]}`，每条 `MatchHistoryEntry`：`timestamp/mapName/mode(competitive|casual)/bomb/myTeam/winnerTeam/kills/deaths/durationSeconds/score1/score2/players[{name,uuid,team,kills,deaths,avatarType,avatarId}]`（胜负由客户端按 myTeam/winnerTeam 派生，0=平局）。服务端 `sendMatchHistory` 下发时按成员 UUID 直查当前档案，用**当前绑定的头像覆盖快照值**（档案已删除的成员保留快照兜底；未绑定下发空串客户端不显示头像）。触发：战绩页打开时客户端发 `REQUEST_HISTORY`。
+
+**`cssf:vote_hud`（S2C）**：`enum event（START/UPDATE/END，ordinal）` + `string voteId(64B)` + `string title(128B)` + `string initiator(64B)` + `varInt yesVotes` + `varInt noVotes` + `varInt remainingSeconds` + `varInt myVote`（-1 未投）+ `bool passed`——投票 HUD 面板（屏幕上方堆叠，发起人/实时票数/本地倒计时，END 后滑出）。踢人/加时投票发起与计票更新时向对局玩家推送；`/cssf debug hud_test vote` 用 START 事件模拟一个 30 秒面板（客户端本地倒计时自动按未通过处理）。
+
+**`cssf:log_download`（S2C）**：`string timestamp(20B)` + `string fileName(64B)` + `varInt partIndex` + `varInt totalParts` + `string content(30000B)`——`/cssf debug get_logs` 时把日志文件按 30000 字符分片下发到执行者客户端；客户端按 `timestamp|fileName` 重组（首片/元数据不匹配重置缓冲、重复分片忽略、totalParts ∈ [1,256]），集齐后写入 `config/cssf/download/<服务器地址>/<批次时间戳>/<文件名>`（单机/局域网回退 `local`）。
+
+**`cssf:client_exception_test`（S2C）**：空负载信号包。客户端接收器收到后抛出一次测试 RuntimeException，经 `ClientModGuardian.engage` 走客户端保护模式完整流程（控制台堆栈 + `client_fatalerr.log` + `ClientProtectionScreen` + 快速重启选项），不崩溃游戏。由 `/cssf debug exception_protect_test_client` 发送给执行者。
+
 **`cssf:popup`（S2C）**：`string message(256B)`——客户端在匹配菜单/配置界面内弹对话框；其他界面或无界面时用全局弹窗界面（PopupScreen）承载，确定后返回原界面。
 
 **`cssf:clan_hints`（S2C）**：`string json(32767B)`——`{"战队名":["成员1",...]}` 全服战队名+成员名快照，客户端写入 `CommandHintCache` 供 `/cssf data get|edit|delete clan` 的 Tab 补全（建议 provider 在客户端执行，战队数据只在服务端）。触发时机：玩家 JOIN（单发）+ 战队任何变更（`ClanManager.save` 落盘点，全服广播）。损坏 JSON 客户端静默保留旧缓存；断线清空。
 
-**`cssf:shop_data`（S2C）**：`bool eligible` + `bool bombMode`（是否爆破图经济商店）+ `bool hasDefuser`（爆破图第 1 列是否显示拆弹装备购买项：CT=true，T=false 空列）+ `varInt money`（爆破图匹配内货币余额，死亡竞赛图 0）+ `bool buyWindowOpen`（购买窗口状态）+ `varInt defuserPrice` + `bool ownedDefuser`（玩家是否已持有拆弹装备：true 时客户端置灰显示"已持有"，限购每人一个）+ `varInt colCount` + 循环列 `{string name(64B) + varInt itemCount + 循环商品 {string itemId(2048B) + varInt price + varInt maxPurchase + string team(8B) + string displayName(256B) + string icon(32000B)}}`。列布局：爆破图 = 1+4 列（columns[0] 为"装备"列：拆弹装备由 hasDefuser 单独渲染，其 items 为地图 `shopColumn1Items` 按接收玩家队伍过滤后的附加商品，未配置时 T 方为空；1..4=分类列，**按接收玩家队伍取 T/CT 独立配置的列**），死亡竞赛图 = 5 列分类网格；商品 itemId 超长截 2048 字符（线路副本仅供预览，服务端发放走配置原件）、icon/displayName 超长按 UTF-8 字节截断防断连。BUY_ITEM 购买成功后服务端重发本包刷新余额；购买窗口翻转/结算改钱时按订阅制主动推送。
+**`cssf:shop_data`（S2C）**：`bool eligible` + `bool bombMode`（是否爆破图经济商店）+ `bool hasDefuser`（爆破图第 1 列是否显示拆弹装备购买项：CT=true，T=false 空列）+ `varInt money`（爆破图匹配内货币余额，死亡竞赛图 0）+ `bool buyWindowOpen`（购买窗口状态）+ `varInt defuserPrice` + `bool ownedDefuser`（玩家是否已持有拆弹装备：true 时客户端置灰显示"已持有"，限购每人一个）+ `varInt buyWindowRemaining`（购买窗口剩余秒数：准备阶段=冻结剩余+窗口秒，战斗阶段=窗口倒计时，关闭=0；客户端顶部据此本地递减显示"剩余购买时间 MM:SS"）+ `varInt refundIndex`（本人最近一次可退款购买的平铺索引，-1=无可退款；客户端据此在商品格显示 ↺ 撤回按钮，点击发 `REFUND_ITEM`）+ `varInt colCount` + 循环列 `{string name(64B) + varInt itemCount + 循环商品 {string itemId(2048B) + varInt price + varInt maxPurchase + string team(8B) + string displayName(256B) + string icon(32000B)}}`。列布局：爆破图 = 1+4 列（columns[0] 为"装备"列：拆弹装备由 hasDefuser 单独渲染，其 items 为地图 `shopColumn1Items` 按接收玩家队伍过滤后的附加商品，未配置时 T 方为空；1..4=分类列，**按接收玩家队伍取 T/CT 独立配置的列**），死亡竞赛图 = 5 列分类网格；商品 itemId 超长截 2048 字符（线路副本仅供预览，服务端发放走配置原件）、icon/displayName 超长按 UTF-8 字节截断防断连。BUY_ITEM 购买成功/REFUND_ITEM 退款成功后服务端重发本包刷新余额；购买窗口翻转/结算改钱时按订阅制主动推送。
 
 **`cssf:handshake_s2c`**：`string serverVersion`。**`cssf:handshake_c2s`**：`string clientVersion`。**`cssf:open_config_screen`**：空包（codec 仅占位）；`cssf:request_config_sync` 见 5.2（`string clientHash`）。
 
@@ -336,7 +351,7 @@ applyConfigSync(json, persist=true)：解析 hash → ConfigDataCache.update* �
 3. **新增包**：必须两端同步注册 codec（S2C 还需客户端接收器，C2S 需服务端接收器），并同步部署 jar。
 4. **不使用自定义命令参数类型**（服务器环境限制）：战队名参数用原生 `StringArgumentType.string()`，命令树同步无自定义类型依赖。
 5. **字段演进**：在既有包**末尾追加字段**是安全的做法；修改既有字段顺序/类型 = 破坏性变更，必须两端同版本。
-6. Fabric API 版本锁定 0.115.6+1.21.1；`fabric.mod.json` 中 `"fabric-api": "*"` 可按需收紧。
+6. Fabric API 版本锁定 0.114.0+1.21.1；`fabric.mod.json` 中 `"fabric-api": "*"` 可按需收紧。
 
 ## 11. 错误处理与日志
 
