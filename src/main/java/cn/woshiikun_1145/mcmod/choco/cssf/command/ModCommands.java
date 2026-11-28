@@ -24,6 +24,7 @@ import cn.woshiikun_1145.mcmod.choco.cssf.sound.MatchSoundPlayer;
 import cn.woshiikun_1145.mcmod.choco.cssf.sound.MatchSoundPlayer.MatchSoundTimings;
 import cn.woshiikun_1145.mcmod.choco.cssf.sound.ModSounds;
 import cn.woshiikun_1145.mcmod.choco.cssf.util.BandwidthTracker;
+import cn.woshiikun_1145.mcmod.choco.cssf.util.GearSlots;
 import cn.woshiikun_1145.mcmod.choco.cssf.util.LangUtil;
 import com.mojang.brigadier.Command;
 import com.mojang.brigadier.CommandDispatcher;
@@ -99,49 +100,19 @@ public class ModCommands {
     /** 地图背景图字段（Base64）最大长度（字符），超过拒绝写入（配置界面同规则校验） */
     private static final int MAX_BACKGROUND_LENGTH = 327680;
 
-    // 默认装备合法槽位简写（EquipmentManager.applyToSlot 直接映射装备栏）
-    private static final List<String> GEAR_SLOTS = List.of("head", "chest", "legs", "feet", "mainhand", "offhand");
-
-    /**
-     * 【作用】默认装备槽位的等价归一键：同一装备栏的不同写法（简写 head 与 /item 语法 armor.head、
-     *         mainhand 与 weapon.mainhand）归一为同一 key，供 gear set 覆盖同槽旧配置、
-     *         gear remove 精确删除跨写法条目；无别名的写法（armor.body、container.N）原样小写返回。
-     *         null/空槽位（JSON 显式 null 等异常数据）返回空串，永不抛异常。
-     * 【被谁使用】dataEditGlobal 的 gear set/remove 分支与 isValidGearSlot。
-     */
-    private static String gearSlotKey(String slot) {
-        if (slot == null) return "";
-        return switch (slot.toLowerCase()) {
-            case "head", "armor.head" -> "head";
-            case "chest", "armor.chest" -> "chest";
-            case "legs", "armor.legs" -> "legs";
-            case "feet", "armor.feet" -> "feet";
-            case "mainhand", "weapon.mainhand" -> "mainhand";
-            case "offhand", "weapon.offhand" -> "offhand";
-            default -> slot.toLowerCase();
-        };
-    }
+    // 默认装备合法槽位的规范全称（简写兼容由 GearSlots 输入侧归一承担；InventoryManager.applyToSlot 两种写法均可装备）
+    private static final List<String> GEAR_SLOTS = GearSlots.CANONICAL_SLOTS;
 
     /**
      * 【作用】校验默认装备槽位（与配置界面 ConfigScreenSupport.validateGearSlots 同口径）：
-     *         ① 简写 head/chest/legs/feet/mainhand/offhand；② /item replace 语法
-     *         armor.head/chest/legs/feet/body、weapon.mainhand/offhand 与 container.0~35
-     *         （armor.body 玩家无该槽位，发放时进背包/掉落；container.N 写主背包 N 号槽）。
+     *         简写 head/chest/legs/feet/mainhand/offhand 与 /item replace 语法
+     *         armor.head/chest/legs/feet、weapon.mainhand/offhand 等价归一后校验，
+     *         另支持 armor.body 与 container.0~35（armor.body 玩家无该槽位，发放时进背包/掉落；
+     *         container.N 写主背包 N 号槽）。归一与校验逻辑统一在 {@link GearSlots}。
      * 【被谁使用】dataEditGlobal 的 gear set 分支。
      */
     private static boolean isValidGearSlot(String slot) {
-        String key = gearSlotKey(slot);
-        if (GEAR_SLOTS.contains(key)) return true;
-        if (key.equals("armor.body")) return true;
-        if (key.startsWith("container.")) {
-            try {
-                int idx = Integer.parseInt(key.substring("container.".length()));
-                return idx >= 0 && idx <= 35;
-            } catch (NumberFormatException e) {
-                return false;
-            }
-        }
-        return false;
+        return GearSlots.isValid(slot);
     }
 
     // data get clan 的合法单查字段
@@ -1667,11 +1638,12 @@ public class ModCommands {
                             return 0;
                         }
                         // 物品ID/SNBT 可能含空格，槽位之后全部合并为物品串；
-                        // 按等价归一键覆盖同槽旧配置（不同写法指向同一装备栏时互相覆盖，不产生重复条目）
+                        // 按规范全称键覆盖同槽旧配置（简写与全称指向同一装备栏时互相覆盖，不产生重复条目），
+                        // 落盘槽位统一写为 armor.*/weapon.* 全称（简写输入自动替换为全称）
                         String itemId = String.join(" ", Arrays.copyOfRange(t, 2, t.length));
-                        String slotKey = gearSlotKey(slot);
-                        global.getDefaultGear().removeIf(s -> gearSlotKey(s.getSlot()).equals(slotKey));
-                        global.getDefaultGear().add(new GlobalConfig.EquipSlot(slot, itemId));
+                        String slotKey = GearSlots.canonicalKey(slot);
+                        global.getDefaultGear().removeIf(s -> GearSlots.canonicalKey(s.getSlot()).equals(slotKey));
+                        global.getDefaultGear().add(new GlobalConfig.EquipSlot(slotKey, itemId));
                     }
                     case "remove" -> {
                         if (t.length != 2) {
@@ -1679,8 +1651,8 @@ public class ModCommands {
                             return 0;
                         }
                         String slot = t[1].toLowerCase();
-                        String slotKey = gearSlotKey(slot);
-                        boolean removed = global.getDefaultGear().removeIf(s -> gearSlotKey(s.getSlot()).equals(slotKey));
+                        String slotKey = GearSlots.canonicalKey(slot);
+                        boolean removed = global.getDefaultGear().removeIf(s -> GearSlots.canonicalKey(s.getSlot()).equals(slotKey));
                         if (!removed) {
                             ctx.getSource().sendMessage(LangUtil.tr("cssf.cmd.data.gear_not_configured"));
                             return 0;

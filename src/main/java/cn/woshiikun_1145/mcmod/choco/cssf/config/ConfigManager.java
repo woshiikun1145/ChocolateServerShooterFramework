@@ -2,6 +2,7 @@ package cn.woshiikun_1145.mcmod.choco.cssf.config;
 
 import cn.woshiikun_1145.mcmod.choco.cssf.Cssf;
 import cn.woshiikun_1145.mcmod.choco.cssf.util.BlockPosAdapter;
+import cn.woshiikun_1145.mcmod.choco.cssf.util.GearSlots;
 import cn.woshiikun_1145.mcmod.choco.cssf.util.LangUtil;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
@@ -245,8 +246,9 @@ public class ConfigManager {
     /**
      * 【作用】规范化地图配置中可为 null 的对象字段（JSON 显式 null 不经构造器默认值，
      *         手改 maps.json 或外部提交可引入）：枚举兜底默认值（KILLS/OVERTIME，否则对局无终局条件）、
-     *         文本兜底空串、边界/出生点列表兜底空对象，并剔除出生点列表内的 null 元素
-     *         （BlockPosAdapter 对残缺坐标返回 null、Gson 会收集进列表，防止选点返回 null 令 setupPlayer NPE）。
+     *         文本兜底空串、边界/出生点列表兜底空对象，剔除出生点列表内的 null 元素
+     *         （BlockPosAdapter 对残缺坐标返回 null、Gson 会收集进列表，防止选点返回 null 令 setupPlayer NPE），
+     *         并把本图默认装备的旧简写槽位改写为 armor.* 与 weapon.* 规范全称（简写输入兼容，仅存储形式统一）。
      *         有修正时输出 warn 便于定位坏数据。
      * 【被谁使用】loadMaps（磁盘加载后）、updateMap（客户端提交落盘前）。
      */
@@ -266,8 +268,12 @@ public class ConfigManager {
         map.getRedSpawns().removeIf(java.util.Objects::isNull);
         map.getBlueSpawns().removeIf(java.util.Objects::isNull);
         int removed = before - map.getRedSpawns().size() - map.getBlueSpawns().size();
-        if (fixed || removed > 0) {
-            Cssf.LOGGER.warn("[CSSF - ConfigManager] Map '{}' had explicit-null fields and/or {} malformed (null) spawn entries, normalized", map.getId(), removed);
+        // 本图默认装备槽位简写迁移（getDefaultGear 对 null 兜底空列表，normalizeGear 原地改写）
+        int gearMigrated = GearSlots.normalizeGear(map.getDefaultGear());
+        if (fixed || removed > 0 || gearMigrated > 0) {
+            Cssf.LOGGER.warn("[CSSF - ConfigManager] Map '{}' had explicit-null fields and/or {} malformed (null) spawn entries"
+                            + " and/or {} gear slot shorthand(s), normalized",
+                    map.getId(), removed, gearMigrated);
         }
     }
 
@@ -373,6 +379,13 @@ public class ConfigManager {
             if (loaded != null) {
                 // JSON 中显式 null 列表字段会覆盖构造器兜底，这里恢复为空列表避免下游 NPE
                 if (loaded.getDefaultGear() == null) loaded.setDefaultGear(new ArrayList<>());
+                // 旧版本迁移：默认装备槽位简写（head/chest/...）→ 规范全称（armor.head/...），
+                // 内存中即时生效，下次保存 global.json 时落盘为新值
+                int gearMigrated = GearSlots.normalizeGear(loaded.getDefaultGear());
+                if (gearMigrated > 0) {
+                    Cssf.LOGGER.info("[CSSF - ConfigManager] Migrated {} gear slot shorthand(s) to canonical armor.*/weapon.* names",
+                            gearMigrated);
+                }
                 this.globalConfig = loaded;
                 Cssf.LOGGER.info("[CSSF - ConfigManager] Loaded global config with {} gear items",
                         globalConfig.getDefaultGear().size());
@@ -401,10 +414,10 @@ public class ConfigManager {
 
         // ========== 默认发放装备 ==========
         // 注意：商店商品已迁移到每张地图的配置（见 MapConfig.shopItems，默认值在 createDefaultMaps 中填充）
-        globalConfig.getDefaultGear().add(new GlobalConfig.EquipSlot("head", "minecraft:diamond_helmet"));
-        globalConfig.getDefaultGear().add(new GlobalConfig.EquipSlot("chest", "minecraft:diamond_chestplate"));
-        globalConfig.getDefaultGear().add(new GlobalConfig.EquipSlot("legs", "minecraft:diamond_leggings"));
-        globalConfig.getDefaultGear().add(new GlobalConfig.EquipSlot("feet", "minecraft:diamond_boots"));
+        globalConfig.getDefaultGear().add(new GlobalConfig.EquipSlot("armor.head", "minecraft:diamond_helmet"));
+        globalConfig.getDefaultGear().add(new GlobalConfig.EquipSlot("armor.chest", "minecraft:diamond_chestplate"));
+        globalConfig.getDefaultGear().add(new GlobalConfig.EquipSlot("armor.legs", "minecraft:diamond_leggings"));
+        globalConfig.getDefaultGear().add(new GlobalConfig.EquipSlot("armor.feet", "minecraft:diamond_boots"));
 
         // ========== 新增：默认游戏参数 ==========
         // 注意：准备时间、边界警告/惩罚、踢人冷却、补位规则已迁移到 MapConfig（按地图配置）
@@ -510,6 +523,8 @@ public class ConfigManager {
     public void updateGlobalConfig(GlobalConfig config) {
         lock.writeLock().lock();
         try {
+            // 旧客户端/旧界面提交的简写槽位统一归一为 armor.*/weapon.* 全称后再落盘
+            GearSlots.normalizeGear(config.getDefaultGear());
             this.globalConfig = config;
             saveGlobal();
             configVersion++;

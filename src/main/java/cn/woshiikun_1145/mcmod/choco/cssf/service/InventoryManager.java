@@ -562,19 +562,18 @@ public class InventoryManager {
 
     // 【作用】兜底装备：全局配置缺失/未配置装备时发钻石盔甲套装 + 64 熟牛肉
     private void giveFallbackGear(ServerPlayerEntity player) {
-        applyToSlot(player, "head", new ItemStack(net.minecraft.item.Items.DIAMOND_HELMET));
-        applyToSlot(player, "chest", new ItemStack(net.minecraft.item.Items.DIAMOND_CHESTPLATE));
-        applyToSlot(player, "legs", new ItemStack(net.minecraft.item.Items.DIAMOND_LEGGINGS));
-        applyToSlot(player, "feet", new ItemStack(net.minecraft.item.Items.DIAMOND_BOOTS));
+        applyToSlot(player, "armor.head", new ItemStack(net.minecraft.item.Items.DIAMOND_HELMET));
+        applyToSlot(player, "armor.chest", new ItemStack(net.minecraft.item.Items.DIAMOND_CHESTPLATE));
+        applyToSlot(player, "armor.legs", new ItemStack(net.minecraft.item.Items.DIAMOND_LEGGINGS));
+        applyToSlot(player, "armor.feet", new ItemStack(net.minecraft.item.Items.DIAMOND_BOOTS));
         player.getInventory().offerOrDrop(new ItemStack(net.minecraft.item.Items.COOKED_BEEF, 64));
         Cssf.LOGGER.debug("[CSSF - EquipmentManager] Gave fallback gear to {}", player.getName());
     }
 
-    // 【作用】按槽位名把物品放到对应装备栏。兼容两种写法：
-    //         ① 简写：head/chest/legs/feet/mainhand/offhand（兜底装备与旧配置使用）；
-    //         ② 配置界面 /item replace entity 的 <slot> 语法：armor.head/chest/legs/feet/body、
-    //            weapon.mainhand/offhand、container.0~35（玩家主背包对应槽位）——此前仅识别
-    //            简写，配置界面保存的 armor.* 槽位会落入 default 分支被塞进背包，此处一并修正；
+    // 【作用】按槽位名把物品放到对应装备栏。规范写法为 /item replace entity 的 <slot> 全称：
+    //         armor.head/chest/legs/feet/body、weapon.mainhand/offhand、container.0~35
+    //         （玩家主背包对应槽位）；简写 head/chest/legs/feet/mainhand/offhand 作为输入兼容保留
+    //         （配置统一由 GearSlots 归一为全称，简写仅兜底旧数据）；
     //         armor.body（玩家无身体盔甲槽）与其余未知槽位塞背包或掉落
     private void applyToSlot(ServerPlayerEntity player, String slot, ItemStack stack) {
         if (stack.isEmpty()) return;

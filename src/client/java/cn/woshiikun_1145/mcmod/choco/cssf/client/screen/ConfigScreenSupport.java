@@ -3,6 +3,7 @@ package cn.woshiikun_1145.mcmod.choco.cssf.client.screen;
 import cn.woshiikun_1145.mcmod.choco.cssf.config.GlobalConfig;
 import cn.woshiikun_1145.mcmod.choco.cssf.config.MapConfig;
 import cn.woshiikun_1145.mcmod.choco.cssf.util.BlockPosAdapter;
+import cn.woshiikun_1145.mcmod.choco.cssf.util.GearSlots;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 
@@ -188,57 +189,23 @@ final class ConfigScreenSupport {
         return null;
     }
 
-    // 装备槽位合法归一键（与服务端 ModCommands.GEAR_SLOTS 同口径）
-    private static final List<String> VALID_GEAR_KEYS = List.of(
-            "head", "chest", "legs", "feet", "mainhand", "offhand");
-
     /**
-     * 校验装备槽位ID是否合法（与服务端 ModCommands.isValidGearSlot 同口径，命令侧无超集差异）：
-     * 简写 head/chest/legs/feet/mainhand/offhand 及 /item 语法别名 armor.head/chest/legs/feet、
-     * weapon.mainhand/offhand，无别名的 armor.body，container.0 ~ container.35。
-     * 此前仅认 armor.* 与 container.* 两类：命令侧配置的合法简写槽位会令配置界面任何保存被整体拒绝。
+     * 校验装备槽位ID是否合法（与服务端 ModCommands.isValidGearSlot 同口径，归一与校验逻辑统一在
+     * 服务端与客户端共用的 GearSlots 工具类）：简写 head/chest/legs/feet/mainhand/offhand 与
+     * /item 语法全称 armor.head/chest/legs/feet、weapon.mainhand/offhand 等价归一，规范键为全称；
+     * 另支持无别名的 armor.body，container.0 ~ container.35。
      * @param gear 待校验的默认装备列表
      * @return 错误信息，合法返回 null
      */
     static String validateGearSlots(List<GlobalConfig.EquipSlot> gear) {
         for (int i = 0; i < gear.size(); i++) {
             String slot = gear.get(i).getSlot();
-            if (!isValidGearSlot(slot)) {
+            if (!GearSlots.isValid(slot)) {
                 return "第 " + (i + 1) + " 行装备槽位 \"" + slot + "\" 无效！"
-                        + "可用: head/chest/legs/feet/mainhand/offhand（或 armor.head/chest/legs/feet、"
-                        + "weapon.mainhand/offhand）、armor.body、container.0~35";
+                        + "可用: armor.head/chest/legs/feet/body、weapon.mainhand/offhand、container.0~35"
+                        + "（或简写 head/chest/legs/feet/mainhand/offhand，保存时自动改为全称）";
             }
         }
         return null;
-    }
-
-    /** 槽位等价归一键（与服务端 gearSlotKey 同映射）：null/异常返回空串 */
-    private static String gearSlotKey(String slot) {
-        if (slot == null) return "";
-        return switch (slot.toLowerCase()) {
-            case "head", "armor.head" -> "head";
-            case "chest", "armor.chest" -> "chest";
-            case "legs", "armor.legs" -> "legs";
-            case "feet", "armor.feet" -> "feet";
-            case "mainhand", "weapon.mainhand" -> "mainhand";
-            case "offhand", "weapon.offhand" -> "offhand";
-            default -> slot.toLowerCase();
-        };
-    }
-
-    /** 槽位合法性（与服务端 isValidGearSlot 同口径）：归一键 ∈ 简写集，或 armor.body，或 container.0~35 */
-    private static boolean isValidGearSlot(String slot) {
-        String key = gearSlotKey(slot);
-        if (VALID_GEAR_KEYS.contains(key)) return true;
-        if (key.equals("armor.body")) return true;
-        if (key.startsWith("container.")) {
-            try {
-                int idx = Integer.parseInt(key.substring("container.".length()));
-                return idx >= 0 && idx <= 35;
-            } catch (NumberFormatException e) {
-                return false;
-            }
-        }
-        return false;
     }
 }

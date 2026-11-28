@@ -148,7 +148,7 @@
 | 字段 | 说明 |
 |---|---|
 | **快速超时(秒)** | 快速匹配队列等待超过该秒数后进入补位流程 |
-| **默认装备** | 竞技模式开局发放的装备（清空背包后发放）。槽位 ID 参考 `/item replace entity` 的 `<slot>` 参数，当前允许：`armor.head`/`armor.chest`/`armor.legs`/`armor.feet`/`armor.body`、`container.0`~`container.35`；其余槽位（如 `weapon.mainhand`）保存时会弹窗报错（命令侧 `/cssf data edit global gear` 额外接受 `weapon.mainhand`/`weapon.offhand` 与简写 `head`/`chest`/`legs`/`feet`/`mainhand`/`offhand`）。`armor.body` 玩家无该槽位，发放时进背包/掉落；`container.N` 替换主背包 N 号槽；同一装备栏的不同写法视为同一槽（命令 gear set 互相覆盖，gear remove 跨写法删除） |
+| **默认装备** | 竞技模式开局发放的装备（清空背包后发放）。槽位 ID 参考 `/item replace entity` 的 `<slot>` 参数，规范写法为：`armor.head`/`armor.chest`/`armor.legs`/`armor.feet`/`weapon.mainhand`/`weapon.offhand`/`armor.body`、`container.0`~`container.35`；简写 `head`/`chest`/`legs`/`feet`/`mainhand`/`offhand` 输入兼容，保存时自动改写为全称（配置界面与命令侧 `/cssf data edit global gear` 同口径，旧配置文件在加载时自动迁移）。`armor.body` 玩家无该槽位，发放时进背包/掉落；`container.N` 替换主背包 N 号槽；同一装备栏的不同写法视为同一槽（命令 gear set 互相覆盖，gear remove 跨写法删除） |
 | **MVP音乐URL** | MVP 音乐云端索引根地址（`http://` 或 `https://`）。留空则禁用 MVP 音乐功能。客户端会请求 `<URL>/index_file.json` 获取曲目列表，并按需下载音乐与图标到本地缓存（`config/cssf/client/cache/mvp_music/<服务器地址_端口>/music|cover/`，按 MurmurHash3_x86_32 命名） |
 
 **经济子标签**（爆破图经济系统参数，CS 标准默认值；价格 = 匹配内货币，非服务器货币，对局结束清零）：

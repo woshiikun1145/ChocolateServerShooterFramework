@@ -106,8 +106,9 @@ public class GlobalConfig {
     }
 
     /**
-     * 【作用】默认装备槽位条目：槽位名（head/chest/legs/feet）→ 物品 id，
-     * 玩家进入对局时按此发放初始装备。
+     * 【作用】默认装备槽位条目：槽位名（规范写法 armor.head/chest/legs/feet、weapon.mainhand/offhand、
+     * armor.body、container.0~35；简写 head/chest/legs/feet/mainhand/offhand 由 GearSlots 加载/提交时
+     * 自动迁移为全称）→ 物品 id，玩家进入对局时按此发放初始装备。
      * 【被谁使用】ConfigManager 生成默认装备、EquipmentManager 应用装备（服务端）。
      */
     public static class EquipSlot {
