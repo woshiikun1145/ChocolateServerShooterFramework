@@ -158,17 +158,27 @@ public class MatchStartFlow {
 
     /**
      * 阶段①结算：全员投完按多数判定（同意 > 反对）；超时按未通过。
-     * 通过 → 逐玩家聊天"<name>，您已匹配成功。"并进入阶段②；未通过 → 播报并结束流程
-     * （人数仍达标时 tryMatch 每 10 秒自动重新发起）。
+     * 单人流程特例：≥2 票的门槛在数学上不可能满足，按"本人投同意即通过"处理（地图队列单人路径）；
+     * 快速匹配的单人场景由 gateQuick 直接放行，不走本流程。
+     * 通过 → 逐玩家聊天"<name>，您已匹配成功。"并进入阶段②；未通过 → 广播 DONE 关闭客户端
+     * 确认界面（否则界面卡死无法退出）+ 播报并结束流程（人数仍达标时 tryMatch 每 10 秒重新发起）。
      */
     private void concludeVote(Flow flow, boolean allVoted) {
         int yes = countYes(flow.startVotes);
         int no = flow.startVotes.size() - yes;
-        boolean passed = allVoted
-                ? yes > no && yes >= 2
-                : yes > flow.onlineAtStart.size() / 2 && yes >= 2;
+        boolean passed;
+        if (flow.onlineAtStart.size() == 1) {
+            passed = allVoted && yes >= 1;
+        } else {
+            passed = allVoted
+                    ? yes > no && yes >= 2
+                    : yes > flow.onlineAtStart.size() / 2 && yes >= 2;
+        }
         if (!passed) {
             flows.remove(flow.key);
+            // 流程终止必须广播 STEP_DONE：客户端确认界面仅在收到 DONE 时关闭，
+            // 否则投票失败后界面永久停留（卡死无法退出）
+            broadcast(flow, new MatchReadyPayload(MatchReadyPayload.STEP_DONE, "", "", 0));
             chatAll(flow, LangUtil.trs("cssf.msg.flow.start_vote_failed"));
             Cssf.LOGGER.info("[CSSF - MatchStartFlow] Start vote for queue {} FAILED ({} yes / {} no)",
                     flow.key, yes, no);
@@ -250,6 +260,11 @@ public class MatchStartFlow {
             return new QuickGate(false, prefs, nameTagsShow);
         }
         if (canStart) {
+            if (players.size() < 2) {
+                // 单人快速匹配：开局投票的 ≥2 票门槛在数学上不可能满足（必然失败并无限重发），
+                // 跳过流程直接放行管线开局（无偏好/默认名牌，由引擎默认处理）
+                return new QuickGate(false, null, null);
+            }
             start(key, "quick", mode, null, players);
             return new QuickGate(true, null, null);
         }
