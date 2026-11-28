@@ -625,12 +625,15 @@ public class SettingsTabPanel {
         }
     }
 
+    /** 模组仓库地址（关于页"仓库/问题反馈"按钮与 README 共用）。 */
+    private static final String REPO_URL = "https://github.com/woshiikun1145/ChocolateServerShooterFramework";
+
     /** 按钮动作：关于页外链/彩蛋（模糊模式已改为下拉框直接处理，不再走按钮命中表）。 */
     private void handleAction(String id) {
         if (id.equals("aboutRepo")) {
-            MatchMenuScreen.openUrl("https://www.bilibili.com");
+            MatchMenuScreen.openUrl(REPO_URL);
         } else if (id.equals("aboutIssue")) {
-            MatchMenuScreen.openUrl("https://www.bilibili.com");
+            MatchMenuScreen.openUrl(REPO_URL + "/issues");
         } else if (id.equals("aboutSecret")) {
             MatchMenuScreen.triggerSecretAction();
         }

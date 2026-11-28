@@ -238,4 +238,4 @@ CSSF 是一个 **服务端 + 客户端双端** Fabric 模组，为 TaCZ 枪械�
 | [API.md](API.md)             | 二次开发者      | MatchApi / QueueApi / VoteApi 调用方法与示例 |
 | [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) | 所有人 | 第三方依赖与代码来源声明（JLayer / CSG 投掷物移植等） |
 
-**模组仓库**：<https://www.bilibili.com>（问题反馈请走 Issues）
+**模组仓库**：<https://github.com/woshiikun1145/ChocolateServerShooterFramework>（问题反馈请走 Issues）
