@@ -36,7 +36,10 @@ public class QueueTabPanel {
 
     private final MatchMenuScreen menu;
     private int scrollOffset = 0;
+    /** 内容总高（含全部行与尾部留白，与 scrollOffset 无关），滚动上限按 contentHeight - viewHeight 计算 */
     private int contentHeight = 0;
+    /** 页面可视高度（draw 时回写），供 scroll 计算最大可滚动距离 */
+    private int viewHeight = 0;
 
     /** 本帧页面垂直裁剪范围（draw 设置）：渐变图嵌套裁剪与其求交（嵌套 scissor 不自动相交），防滚动行把图片画到页面外 */
     private int pageTop = 0;
@@ -89,12 +92,13 @@ public class QueueTabPanel {
     }
 
     /**
-     * 【作用】滚动队列页内容（滚轮向上看顶部，向下看底部，以内容总高为上限）。
+     * 【作用】滚动队列页内容（滚轮向上看顶部，向下看底部）。
+     * 上限 = 内容总高 - 页面可视高（滚到底时内容底缘对齐页面底缘），下限 = 0。
      * 【被谁使用】MatchMenuScreen#mouseScrolled（selectedTab == TAB_QUEUE 时转发）
      */
     public void scroll(double verticalAmount) {
         scrollOffset = Math.max(0, scrollOffset - (int) (verticalAmount * 20));
-        scrollOffset = Math.min(scrollOffset, Math.max(0, contentHeight));
+        scrollOffset = Math.min(scrollOffset, Math.max(0, contentHeight - viewHeight));
     }
 
     /**
@@ -142,7 +146,11 @@ public class QueueTabPanel {
             drawMapRow(context, tr, map, inner, rowY, innerW, h);
             rowY += h + rowGap;
         }
-        contentHeight = (rowY - y) + 20;
+        // 回写内容总高：rowY 起点是 y - scrollOffset，须加回 scrollOffset 才是真实总高；
+        // 并按"总高 - 可视高"钳制 scrollOffset（内容变少时防止停在越界位置）
+        contentHeight = (rowY - y + scrollOffset) + 20;
+        viewHeight = height;
+        scrollOffset = Math.min(scrollOffset, Math.max(0, contentHeight - height));
         context.disableScissor();
 
         if (snap.maps.isEmpty()) {
