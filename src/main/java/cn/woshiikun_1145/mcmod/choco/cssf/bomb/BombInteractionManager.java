@@ -35,6 +35,8 @@ import java.util.UUID;
  *         满 defuseSeconds（带拆弹装备 defuseKitSeconds，以玩家 tag cssf_defuse_kit 判定，非物品）
  *         后拆除成功 → CT 赢得回合 + 个人拆除奖励。
  *         中断条件：松键 / 自行移动（被他人推动不算）/ 死亡 / 离开包点或炸弹范围 / C4 离身 / 回合结束，进度清零。
+ *         C4 掉落拾取——携带者死亡生成 C4 掉落实体（cssf:item_c4，见 C4DropEntity），
+ *         T 方在线存活玩家靠近（1.5 格内，战斗阶段含回合间歇）即获得 C4 物品并实体消失。
  * 【被谁使用】MatchScheduler（每 tick 调 tick）、NetworkHandler（PLANT_BOMB/DEFUSE_BOMB 分支）、
  *           BombRoundManager（回合重置/爆炸/拆除清理实体复用 discardBombs）。仅服务端。
  */
@@ -46,6 +48,8 @@ public class BombInteractionManager {
     private static final double DEFUSE_RANGE = 2.5;
     /** 客户端检测 C4 的距离（拆除按键提示与 start 请求的前置条件，客户端与服务端一致） */
     public static final double DEFUSE_RANGE_CLIENT = 3.0;
+    /** C4 掉落实体拾取距离（T 方玩家与 cssf:item_c4 实体的距离，方块） */
+    private static final double C4_PICKUP_RANGE = 1.5;
 
     /**
      * 拆弹装备的持有标记（玩家 command tag，不是物品）：休闲每回合自动打给 CT、
@@ -249,8 +253,38 @@ public class BombInteractionManager {
             boolean intermission = !freePlantingAllowed && session.getRoundEndCounter() > 0;
             tickBombBeep(session, config);
             tickPlanting(server, session, config);
+            // C4 掉落实体拾取：战斗阶段（含回合间歇）T 方靠近即拾取
+            tickDroppedC4(server, session);
             if (!intermission) {
                 tickDefusing(server, session, config);
+            }
+        }
+    }
+
+    /**
+     * 【作用】C4 掉落实体（cssf:item_c4）拾取推进：T 方在线存活玩家靠近掉落实体（1.5 格内）
+     *         即获得 cssf:c4 物品（入包，满时脚下掉落）并成为炸弹携带者，实体消失；
+     *         CT 方与阵亡/离线/旁观玩家靠近不拾取。战斗阶段（含回合间歇）每服务端 tick 检查。
+     * 【被谁使用】tick（活跃爆破对局）。仅服务端。
+     * 参数：server 服务器实例；session 对局会话
+     * 返回值：无
+     */
+    private void tickDroppedC4(MinecraftServer server, MatchSession session) {
+        ServerWorld world = QueueManager.getWorld();
+        if (world == null) return;
+        String matchId = session.getSessionId();
+        for (Entity entity : world.iterateEntities()) {
+            if (!(entity instanceof C4DropEntity drop) || !matchId.equals(drop.getMatchId())) continue;
+            for (UUID uuid : session.getAllPlayers()) {
+                if (!session.isTTeam(session.getPlayerTeam(uuid))) continue;
+                ServerPlayerEntity player = server.getPlayerManager().getPlayer(uuid);
+                if (player == null || player.isDead() || player.isSpectator()) continue;
+                if (drop.squaredDistanceTo(player) > C4_PICKUP_RANGE * C4_PICKUP_RANGE) continue;
+                // 拾取：发放 C4 物品（背包满时 offerOrDrop 落到脚下）并登记携带者，实体消失
+                player.getInventory().offerOrDrop(new ItemStack(ModItems.C4));
+                session.setBombCarrier(uuid);
+                drop.discard();
+                break;
             }
         }
     }

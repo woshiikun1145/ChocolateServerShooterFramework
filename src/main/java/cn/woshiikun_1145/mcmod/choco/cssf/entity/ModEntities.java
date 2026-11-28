@@ -2,6 +2,7 @@ package cn.woshiikun_1145.mcmod.choco.cssf.entity;
 
 import cn.woshiikun_1145.mcmod.choco.cssf.Cssf;
 import cn.woshiikun_1145.mcmod.choco.cssf.bomb.BombEntity;
+import cn.woshiikun_1145.mcmod.choco.cssf.bomb.C4DropEntity;
 import cn.woshiikun_1145.mcmod.choco.cssf.grenade.entity.CounterStrikeGrenadeEntity;
 import cn.woshiikun_1145.mcmod.choco.cssf.grenade.entity.DecoyGrenadeEntity;
 import cn.woshiikun_1145.mcmod.choco.cssf.grenade.entity.FlashBangEntity;
@@ -19,6 +20,7 @@ import net.minecraft.util.Identifier;
 /**
  * 【作用】模组自定义实体注册表（命名空间固定 cssf，与物品 ID 约定一致）：
  *         cssf:c4 = 已安放的 C4 炸弹实体（绿色长方体占位渲染，客户端 BombEntityRenderer）；
+ *         cssf:item_c4 = C4 掉落实体（C4 携带者死亡时生成，T 方靠近拾取，客户端 C4DropEntityRenderer）；
  *         cssf:hegrenade / cssf:flashbang / cssf:smokegrenade = CS 手雷投掷物实体
  *         （移植自 CounterStrikeGrenades，阶段 1，尺寸 0.25 方块，客户端手雷渲染器渲染）。
  * 【被谁使用】Cssf.onInitialize（启动时注册，须在注册表冻结前）；BombInteractionManager
@@ -34,6 +36,16 @@ public class ModEntities {
             Identifier.of("cssf", "c4"),
             EntityType.Builder.<BombEntity>create(BombEntity::new, SpawnGroup.MISC)
                     .dimensions(0.875F, 0.375F)
+                    .makeFireImmune()
+                    .build()
+    );
+
+    /** C4 掉落实体（cssf:item_c4）：C4 携带者死亡时生成，替代原版死亡掉落物（防服务器清理规则误删原版 ItemEntity）；T 方靠近拾取 */
+    public static final EntityType<C4DropEntity> C4_DROP = Registry.register(
+            Registries.ENTITY_TYPE,
+            Identifier.of("cssf", "item_c4"),
+            EntityType.Builder.<C4DropEntity>create(C4DropEntity::new, SpawnGroup.MISC)
+                    .dimensions(0.5F, 0.5F)
                     .makeFireImmune()
                     .build()
     );
@@ -85,6 +97,6 @@ public class ModEntities {
         // 【作用】注册 BlockPos 列表实体同步序列化器（燃烧类手雷 spreadBlocks 同步用，
         //         移植自 CSG 的 BlockPosListEntityDataSerializer；两侧顺序一致）
         BlockPosListDataHandler.register();
-        Cssf.LOGGER.info("[CSSF - ModEntities] Entities registered: cssf:c4, cssf:hegrenade, cssf:flashbang, cssf:smokegrenade, cssf:incendiary, cssf:molotov, cssf:decoy");
+        Cssf.LOGGER.info("[CSSF - ModEntities] Entities registered: cssf:c4, cssf:item_c4, cssf:hegrenade, cssf:flashbang, cssf:smokegrenade, cssf:incendiary, cssf:molotov, cssf:decoy");
     }
 }

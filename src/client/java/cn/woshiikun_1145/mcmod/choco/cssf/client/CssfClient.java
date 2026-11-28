@@ -90,6 +90,9 @@ public class CssfClient implements ClientModInitializer {
         }));
         // C4 实体渲染器注册（绿色长方体占位外观）
         EntityRendererRegistry.register(ModEntities.C4, BombEntityRenderer::new);
+        // C4 掉落实体渲染器注册（cssf:c4 物品模型自转悬浮外观）
+        EntityRendererRegistry.register(ModEntities.C4_DROP,
+                cn.woshiikun_1145.mcmod.choco.cssf.client.render.C4DropEntityRenderer::new);
         // 爆破对局包点位置 billboard 标记（AFTER_ENTITIES，非爆破对局/无包点每帧零开销）
         cn.woshiikun_1145.mcmod.choco.cssf.client.render.BombsiteMarkerRenderer.init();
 

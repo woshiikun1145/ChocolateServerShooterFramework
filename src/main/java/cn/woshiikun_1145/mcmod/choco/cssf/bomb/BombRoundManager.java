@@ -4,6 +4,7 @@ import cn.woshiikun_1145.mcmod.choco.cssf.Cssf;
 import cn.woshiikun_1145.mcmod.choco.cssf.data.MatchSession;
 import cn.woshiikun_1145.mcmod.choco.cssf.config.MapConfig;
 import cn.woshiikun_1145.mcmod.choco.cssf.item.ModItems;
+import cn.woshiikun_1145.mcmod.choco.cssf.entity.ModEntities;
 import cn.woshiikun_1145.mcmod.choco.cssf.network.NetworkHandler;
 import cn.woshiikun_1145.mcmod.choco.cssf.match.MatchManager.BoundaryChecker;
 import cn.woshiikun_1145.mcmod.choco.cssf.network.payload.MatchPayloads.MatchStatusPayload;
@@ -150,12 +151,14 @@ public class BombRoundManager {
         ServerWorld world = QueueManager.getWorld();
         if (world == null) return;
 
-        // 清理地上遗留的 C4 物品掉落物（携带者死亡掉落未被拾取的，防跨回合残留捡到旧炸弹）
+        // 清理上一回合遗留的 C4 物品掉落物（携带者死亡掉落未被拾取的，防跨回合残留捡到旧炸弹）
+        // 与 C4 掉落实体（cssf:item_c4，C4 每回合重新指派，掉落实体随回合重置清理）
         for (Entity entity : world.iterateEntities()) {
             if (entity instanceof ItemEntity item && item.getStack().isOf(ModItems.C4)) {
                 entity.discard();
             }
         }
+        discardDroppedC4(server, session);
 
         for (UUID uuid : session.getAllPlayers()) {
             ServerPlayerEntity player = server.getPlayerManager().getPlayer(uuid);
@@ -257,6 +260,55 @@ public class BombRoundManager {
         for (int i = 0; i < player.getInventory().offHand.size(); i++) {
             if (player.getInventory().offHand.get(i).isOf(ModItems.C4)) {
                 player.getInventory().offHand.set(i, ItemStack.EMPTY);
+            }
+        }
+    }
+
+    /**
+     * 【作用】C4 携带者死亡掉落：在死亡位置生成 C4 掉落实体（cssf:item_c4，替代原版死亡掉落物——
+     *         自定义实体不会被服务器清理规则命中原版 ItemEntity 时误删），随后清空死亡玩家
+     *         背包内的全部 C4 物品（原版死亡掉落发生在 AFTER_DEATH 事件之后，清包即不再掉出 C4）
+     *         并抑制附近刚掉落的原版 C4 掉落物（兜底事件时序差异，防自定义实体与原版掉落重复）。
+     * 【被谁使用】onPlayerDeath（携带者死亡分支）。仅服务端。
+     * 参数：session 对局会话；killed 死亡的 C4 携带者
+     * 返回值：无
+     */
+    private void dropC4Entity(MatchSession session, ServerPlayerEntity killed) {
+        // 1) 抑制附近刚掉落的原版 C4 掉落物（若原版掉落先于 AFTER_DEATH 事件发生）
+        ServerWorld world = QueueManager.getWorld();
+        if (world != null) {
+            for (Entity entity : world.iterateEntities()) {
+                if (entity instanceof ItemEntity item
+                        && item.getStack().isOf(ModItems.C4)
+                        && item.squaredDistanceTo(killed) < 4.0) {
+                    entity.discard();
+                }
+            }
+        }
+        // 2) 清空死亡玩家背包内的全部 C4 物品（阻止原版死亡掉落重复掉出）
+        removeC4Items(killed);
+        // 3) 在死亡位置生成 C4 掉落实体（静态落地，T 方靠近拾取）
+        if (world == null) return;
+        C4DropEntity drop = new C4DropEntity(ModEntities.C4_DROP, world);
+        drop.setPosition(killed.getX(), killed.getY() + 0.5, killed.getZ());
+        drop.setMatchId(session.getSessionId());
+        world.spawnEntity(drop);
+    }
+
+    /**
+     * 【作用】清理本局全部 C4 掉落实体（cssf:item_c4）：回合开始（C4 每回合重新随机指派，
+     *         上一回合掉落不再有效）与对局结束时调用，按 matchId 过滤防误删其他对局的掉落物。
+     * 【被谁使用】startRound / onMatchEnd。仅服务端。
+     * 参数：server 服务器实例；session 对局会话
+     * 返回值：无
+     */
+    private void discardDroppedC4(MinecraftServer server, MatchSession session) {
+        ServerWorld world = QueueManager.getWorld();
+        if (world == null) return;
+        String matchId = session.getSessionId();
+        for (Entity entity : world.iterateEntities()) {
+            if (entity instanceof C4DropEntity drop && matchId.equals(drop.getMatchId())) {
+                entity.discard();
             }
         }
     }
@@ -427,16 +479,10 @@ public class BombRoundManager {
     public void endRound(MatchSession session, MapConfig config, int winnerTeam, String reason) {
         if (session.getPhase() == MatchSession.GamePhase.ENDED || session.getRoundEndCounter() > 0) return;
 
-        // 【修改】不再取消尚未结算的 C4 起爆：回合被他途结束（如 CT 全灭判 T 胜）时，
-        //         炸弹保持安放状态在间歇期间继续倒计时并正常爆炸（CS 规则——回合结束
-        //         不中断已安放的炸弹），间歇由 tick 的挂起逻辑等待爆炸完成后才推进。
-        //         【修复】例外——本回合结束时炸弹仍处于安放状态（唯一路径：CT 全灭判 T 胜，
-        //         拆除路径在 endRound 前已解除安放）：CT 已死光无人可拆，按 CS 规则 T 全歼 CT
-        //         立即进入下一回合，不等 C4 爆炸——此时解除引信挂起与安放状态并清理 C4 实体，
-        //         间歇不再被 tick 的"安放未解决"挂起逻辑卡住（此前需干等 40+ 秒爆炸倒计时）
-        if (session.isBombPlanted()) {
-            disarmPlantedBomb(session);
-        }
+        // 【修改】回合被他途结束（唯一路径：CT 全灭判 T 胜）时，已安放的 C4 保持在原地继续
+        //         倒计时并正常爆炸（CS 规则——回合结束不中断已安放的炸弹）：间歇由 tick 的
+        //         "安放未解决"挂起逻辑等待爆炸完成后才推进；间歇挂起期间爆炸只结算伤害/视觉
+        //         （回合胜负已由 CT 全灭判出，见起爆延迟任务内的 roundEndCounter 守卫），不重复 endRound
 
         // 回合胜负播报音效（占位，仅对局内单播）：
         // T 胜——全歼类立刻播放；C4 爆炸在爆炸音效响起 EXPLOSION_WIN_DELAY_MILLIS 后播放
@@ -507,29 +553,7 @@ public class BombRoundManager {
     }
 
     /**
-     * 【作用】解除已安放的炸弹（回合结束仍安放时调用）：取消挂起的 C4 引信、清除安放状态与
-     *         拆弹进度、清理已安放的 C4 实体。使回合间歇不再被 tick 的"安放未解决"挂起逻辑
-     *         （等爆炸/拆除）卡住——CT 全灭判 T 胜后立即进入下一回合。
-     * 【被谁使用】endRound（服务端内部）。仅服务端。
-     */
-    private void disarmPlantedBomb(MatchSession session) {
-        // 引信若已点燃（c4_detonation 播放中）：取消挂起标记，延迟爆炸任务据此跳过结算
-        pendingDetonation.remove(session.getSessionId());
-        session.setBombPlanted(false);
-        session.setBombTimerSeconds(0);
-        session.setDefusingPlayer(null);
-        session.setDefuseProgress(0);
-        session.setPlantingPlayer(null);
-        session.setPlantProgress(0);
-        MinecraftServer server = Cssf.getServer();
-        if (server != null) {
-            BombInteractionManager.getInstance().discardBombs(server, session);
-        }
-        Cssf.LOGGER.info("[CSSF - BombRoundManager] Disarmed planted bomb at round end for match {} "
-                + "(CT eliminated, T wins immediately)", session.getSessionId());
-    }
-
-    /** 【作用】整场胜负判定（回合结束后调用）：达标记分即记入 pendingSeriesWinner（间歇结束结算）；
+     * 【作用】整场胜负判定（回合结束后调用）：达标记分即记入 pendingSeriesWinner（间歇结束结算）；
      *         竞技 12:12 进加时；加时先到 4 胜；加时 3:3 发起继续投票。
      * 【被谁使用】endRound（服务端内部）。
      */
@@ -743,12 +767,13 @@ public class BombRoundManager {
             session.setPlantingPlayer(null);
             session.setPlantProgress(0);
         }
-        // C4 携带者死亡：背包 C4 按原版死亡掉落，其他 T 可拾取（安放只认手持，不依赖携带者标记）
+        // C4 携带者死亡：先在死亡位置生成 C4 掉落实体（cssf:item_c4，替代原版死亡掉落物，
+        // 防服务器清理规则命中原版 ItemEntity 时误删），再清空背包内全部 C4 物品
+        // （阻止原版死亡掉落重复掉出）并抑制附近刚掉落的原版 C4 掉落物；
+        // 其他 T 方靠近实体即拾取（安放只认手持，不依赖携带者标记）
         if (killed.getUuid().equals(session.getBombCarrier())) {
             session.setBombCarrier(null);
-            /*
-            broadcastBomb(session, "§eC4 已掉落！T 方捡起后即可安放");
-            */
+            dropC4Entity(session, killed);
         }
 
         MapConfig config = ConfigManager.getInstance().getMap(session.getMapName());
@@ -1009,6 +1034,8 @@ public class BombRoundManager {
         pendingDetonation.remove(session.getSessionId());
         MinecraftServer server = Cssf.getServer();
         if (server == null) return;
+        // 清理本局 C4 掉落实体（cssf:item_c4，防跨局残留）
+        discardDroppedC4(server, session);
         for (UUID uuid : session.getAllPlayers()) {
             ServerPlayerEntity player = server.getPlayerManager().getPlayer(uuid);
             if (player != null) {
