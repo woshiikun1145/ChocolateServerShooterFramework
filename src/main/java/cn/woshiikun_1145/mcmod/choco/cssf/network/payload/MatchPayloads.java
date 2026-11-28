@@ -368,18 +368,22 @@ public final class MatchPayloads {
     }
 
     /**
-     * 匹配成功流程推送（S2C）：地图队列人满后，服务端向队列玩家推送两步确认流程——
-     * step=TEAM 提示匹配成功并询问偏爱队伍（T/CT/无偏好，10 秒超时按无偏好）；
-     * step=NAMETAGS 名牌显示投票（显示/隐藏，10 秒超时按弃票）；step=DONE 流程结束关闭客户端界面。
+     * 匹配成功流程推送（S2C）：地图队列人满后，服务端向队列玩家推送三阶段流程——
+     * step=START_VOTE 开局投票（弹窗询问是否立刻开局，携带实时票数）；
+     * step=TEAM 队伍偏好（T/CT/无偏好）；step=NAMETAGS 名牌显示投票（显示/隐藏）；
+     * 每步 10 秒超时由服务端按默认值推进；step=DONE 流程结束关闭客户端界面。
      *
      * 【被谁使用】S2C：服务端 MatchStartFlow（流程推进）经 NetworkHandler 发送；
      * 客户端 ClientNetworkHandler 注册接收器 → 打开/更新/关闭 MatchReadyScreen。
      */
     public record MatchReadyPayload(
-            String step,          // TEAM / NAMETAGS / DONE
+            String step,          // START_VOTE / TEAM / NAMETAGS / DONE
             String mapName,       // 地图显示名（DONE 时为空）
             String modeName,      // 模式显示名（DONE 时为空）
-            int remainingSeconds  // 本步剩余秒数（DONE 时为 0）
+            int remainingSeconds, // 本步剩余秒数（DONE 时为 0）
+            int yesVotes,         // 开局投票实时同意票数（仅 START_VOTE 携带，其余步骤为 0）
+            int noVotes,          // 开局投票实时反对票数（仅 START_VOTE 携带，其余步骤为 0）
+            int totalVoters       // 开局投票资格人数（仅 START_VOTE 携带，其余步骤为 0）
     ) implements CustomPayload {
 
         public static final String STEP_START_VOTE = "START_VOTE";
@@ -392,18 +396,24 @@ public final class MatchPayloads {
                 Identifier.of("cssf", "match_ready")
         );
 
-        // 【作用】编解码器：step + 地图/模式显示名 + 剩余秒数与 PacketByteBuf 互转
+        // 【作用】编解码器：step + 地图/模式显示名 + 剩余秒数 + 实时票数字段与 PacketByteBuf 互转
         public static final PacketCodec<PacketByteBuf, MatchReadyPayload> CODEC = PacketCodec.of(
                 (payload, buf) -> {
                     buf.writeString(NetworkHandler.truncateByUtf8Bytes(payload.step() == null ? "" : payload.step(), 16), 16);
                     buf.writeString(NetworkHandler.truncateByUtf8Bytes(payload.mapName() == null ? "" : payload.mapName(), 128), 128);
                     buf.writeString(NetworkHandler.truncateByUtf8Bytes(payload.modeName() == null ? "" : payload.modeName(), 32), 32);
                     buf.writeVarInt(Math.max(0, payload.remainingSeconds()));
+                    buf.writeVarInt(Math.max(0, payload.yesVotes()));
+                    buf.writeVarInt(Math.max(0, payload.noVotes()));
+                    buf.writeVarInt(Math.max(0, payload.totalVoters()));
                 },
                 buf -> new MatchReadyPayload(
                         buf.readString(16),
                         buf.readString(128),
                         buf.readString(32),
+                        buf.readVarInt(),
+                        buf.readVarInt(),
+                        buf.readVarInt(),
                         buf.readVarInt()
                 )
         );

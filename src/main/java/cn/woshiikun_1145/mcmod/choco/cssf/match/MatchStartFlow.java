@@ -2,6 +2,7 @@ package cn.woshiikun_1145.mcmod.choco.cssf.match;
 
 import cn.woshiikun_1145.mcmod.choco.cssf.Cssf;
 import cn.woshiikun_1145.mcmod.choco.cssf.config.MapConfig;
+import cn.woshiikun_1145.mcmod.choco.cssf.config.ConfigManager;
 import cn.woshiikun_1145.mcmod.choco.cssf.network.NetworkHandler;
 import cn.woshiikun_1145.mcmod.choco.cssf.network.payload.MatchPayloads.MatchReadyPayload;
 import cn.woshiikun_1145.mcmod.choco.cssf.util.LangUtil;
@@ -18,19 +19,22 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * 【作用】匹配开局流程（三阶段，地图队列与快速匹配共用）：队列人满（达到开局最低人数）后——
- *         阶段①开局投票：弹窗询问是否立刻开局（10 秒，超时按反对）；
+ * 【作用】匹配开局流程（三阶段，地图队列与快速匹配共用同一流程）：队列人满（达到开局最低人数）
+ *         或快速匹配玩家达成某地图开局条件后——
+ *         阶段①开局投票：弹窗询问是否立刻开局（10 秒，超时按反对），玩家投票后向全体
+ *         广播实时票数（同意/反对/资格人数）；
  *         同意过半（> 资格人数/2）且同意 ≥ 2 → 立即通过；全员投完按多数判定；
  *         通过 → 聊天播报"<player_name>，您已匹配成功。"并进入阶段②；
- *         超时/未通过 → 聊天提示投票未通过并结束流程（人数仍达标时每 10 秒重新发起）。
+ *         超时/未通过 → 聊天提示投票未通过并结束流程（人数仍达标时冷却 10 秒后重新发起）。
  *         阶段②队伍偏好：弹出界面询问偏爱队伍（T/CT/无偏好，10 秒超时按无偏好）。
  *         阶段③名牌投票：弹出界面投票是否显示玩家名牌（显示/隐藏，10 秒超时按弃票）。
- *         全部完成后开局：地图队列经 startMatchFromQueue（分队考虑偏好），快速匹配经
- *         {@link #gateQuick} 放行 QuickMatchEngine 管线（携带两步结果）。
+ *         全部完成后开局：统一经 startMatchFromQueue（分队考虑偏好，流程玩家含快速匹配并入者）。
+ *         快速匹配不再有独立流程：engine 达成开局条件时调 {@link #joinOrStartForMap} 发起或
+ *         并入目标地图的流程（key = queueKey(mapId, mode)）。
  * 【被谁使用】QueueManager（地图队列人满时 start、每秒 tick、开局时 startMatchFromQueue、
- *           dissolveQueuesForMap 时 cancelByMap）；QuickMatchEngine（快速匹配门控 gateQuick）；
- *           NetworkHandler（MATCH_READY_START_VOTE/TEAM/VOTE 回包）；ModCommands（hud_test
- *           match_succeeded 调试模拟 startDebugFlow）；仅服务端。
+ *           dissolveQueuesForMap 时 cancelByMap）；QuickMatchEngine（hasFlowForAny 判定、
+ *           joinOrStartForMap 发起/并入）；NetworkHandler（MATCH_READY_START_VOTE/TEAM/VOTE
+ *           回包）；ModCommands（hud_test match_succeeded 调试模拟 startDebugFlow）；仅服务端。
  */
 public class MatchStartFlow {
 
@@ -42,30 +46,17 @@ public class MatchStartFlow {
     private static final int PHASE_NAMETAGS = 2;
     /** 每步时长（秒） */
     private static final int STEP_SECONDS = 10;
+    /** 投票未通过后的冷却（毫秒）：防止每秒重复发起投票刷屏 */
+    private static final long VOTE_FAIL_COOLDOWN_MILLIS = 10000L;
     /** 队伍偏好取值 */
     public static final String PREF_T = "T";
     public static final String PREF_CT = "CT";
     public static final String PREF_NONE = "NONE";
-    /** 快速匹配流程 key 前缀（key = 前缀 + 模式） */
-    private static final String QUICK_KEY_PREFIX = "quick@";
 
-    /** 进行中的流程（key: 队列 key，地图队列为 queueKey(mapId, mode)，快速匹配为 quick@mode） */
+    /** 进行中的流程（key: 队列 key，即 queueKey(mapId, mode)） */
     private final Map<String, Flow> flows = new HashMap<>();
-    /** 已通过全部阶段、待放行快速匹配管线的两步结果（key → {prefs, nameTagsShow}） */
-    private final Map<String, Object[]> passedQuickResults = new HashMap<>();
-
-    /** 快速匹配门控放行结果：block=管线本秒跳过；放行时携带两步确认结果（未收集时为 null）。 */
-    public static final class QuickGate {
-        public final boolean block;
-        public final Map<UUID, String> prefs;
-        public final Boolean nameTagsShow;
-
-        QuickGate(boolean block, Map<UUID, String> prefs, Boolean nameTagsShow) {
-            this.block = block;
-            this.prefs = prefs;
-            this.nameTagsShow = nameTagsShow;
-        }
-    }
+    /** 各匹配模式上次开局投票未通过时间（毫秒），用于 10 秒冷却（防每秒重复发起投票） */
+    private final Map<String, Long> modeVoteFailTime = new HashMap<>();
 
     /** 单个队列的开局流程状态 */
     private static class Flow {
@@ -112,11 +103,15 @@ public class MatchStartFlow {
 
     /**
      * 【作用】发起流程（人满后调用）：向队列在线玩家推送阶段①开局投票弹窗（10 秒）。
-     * @param config 地图配置（快速匹配流程传 null，显示名由 mapDisplay 提供）
-     * 【被谁使用】QueueManager#tryMatch（地图队列人满且空闲）、gateQuick（快速匹配人满）。仅服务端。
+     *         同一模式投票未通过的 10 秒冷却期内不发起（防每秒重复发起刷屏）。
+     * @param config 地图配置
+     * 【被谁使用】QueueManager#tryMatch（地图队列人满且空闲）、joinOrStartForMap
+     *           （快速匹配达成开局条件）。仅服务端。
      */
-    public void start(String key, String mapId, String mode, MapConfig config, List<UUID> queued) {
+    public synchronized void start(String key, String mapId, String mode, MapConfig config, List<UUID> queued) {
         if (flows.containsKey(key)) return;
+        Long lastFail = modeVoteFailTime.get(mode);
+        if (lastFail != null && System.currentTimeMillis() - lastFail < VOTE_FAIL_COOLDOWN_MILLIS) return;
         List<UUID> online = new ArrayList<>();
         for (UUID uuid : queued) {
             ServerPlayerEntity player = getPlayer(uuid);
@@ -128,8 +123,7 @@ public class MatchStartFlow {
         Flow flow = new Flow(key, mapId, mode, display, online, false);
         flow.deadlineMillis = System.currentTimeMillis() + STEP_SECONDS * 1000L;
         flows.put(key, flow);
-        broadcast(flow, new MatchReadyPayload(MatchReadyPayload.STEP_START_VOTE,
-                display, QueueManager.modeDisplayName(mode), STEP_SECONDS));
+        broadcast(flow, phasePayload(flow, STEP_SECONDS));
         Cssf.LOGGER.info("[CSSF - MatchStartFlow] Flow started for queue {} ({} players)", key, online.size());
     }
 
@@ -158,10 +152,10 @@ public class MatchStartFlow {
 
     /**
      * 阶段①结算：全员投完按多数判定（同意 > 反对）；超时按未通过。
-     * 单人流程特例：≥2 票的门槛在数学上不可能满足，按"本人投同意即通过"处理（地图队列单人路径）；
-     * 快速匹配的单人场景由 gateQuick 直接放行，不走本流程。
+     * 单人流程特例：≥2 票的门槛在数学上不可能满足，按"本人投同意即通过"处理（地图队列单人路径）。
      * 通过 → 逐玩家聊天"<name>，您已匹配成功。"并进入阶段②；未通过 → 广播 DONE 关闭客户端
-     * 确认界面（否则界面卡死无法退出）+ 播报并结束流程（人数仍达标时 tryMatch 每 10 秒重新发起）。
+     * 确认界面（否则界面卡死无法退出）+ 记录冷却 + 播报并结束流程（人数仍达标时冷却 10 秒后
+     * 由 tryMatch / joinOrStartForMap 重新发起）。
      */
     private void concludeVote(Flow flow, boolean allVoted) {
         int yes = countYes(flow.startVotes);
@@ -178,7 +172,9 @@ public class MatchStartFlow {
             flows.remove(flow.key);
             // 流程终止必须广播 STEP_DONE：客户端确认界面仅在收到 DONE 时关闭，
             // 否则投票失败后界面永久停留（卡死无法退出）
-            broadcast(flow, new MatchReadyPayload(MatchReadyPayload.STEP_DONE, "", "", 0));
+            broadcast(flow, new MatchReadyPayload(MatchReadyPayload.STEP_DONE, "", "", 0, 0, 0, 0));
+            // 记录本模式投票未通过时间：10 秒冷却期内不重新发起（防每秒重复投票刷屏）
+            modeVoteFailTime.put(flow.mode, System.currentTimeMillis());
             chatAll(flow, LangUtil.trs("cssf.msg.flow.start_vote_failed"));
             Cssf.LOGGER.info("[CSSF - MatchStartFlow] Start vote for queue {} FAILED ({} yes / {} no)",
                     flow.key, yes, no);
@@ -193,8 +189,7 @@ public class MatchStartFlow {
                 player.sendMessage(LangUtil.tr("cssf.msg.flow.match_success", player.getName().getString()), false);
             }
         }
-        broadcast(flow, new MatchReadyPayload(MatchReadyPayload.STEP_TEAM,
-                flow.mapDisplay, QueueManager.modeDisplayName(flow.mode), STEP_SECONDS));
+        broadcast(flow, phasePayload(flow, STEP_SECONDS));
         Cssf.LOGGER.info("[CSSF - MatchStartFlow] Start vote for queue {} PASSED ({} yes / {} no), entering team-preference phase",
                 flow.key, yes, no);
     }
@@ -203,8 +198,7 @@ public class MatchStartFlow {
     private void advanceToNameTags(Flow flow) {
         flow.phase = PHASE_NAMETAGS;
         flow.deadlineMillis = System.currentTimeMillis() + STEP_SECONDS * 1000L;
-        broadcast(flow, new MatchReadyPayload(MatchReadyPayload.STEP_NAMETAGS,
-                flow.mapDisplay, QueueManager.modeDisplayName(flow.mode), STEP_SECONDS));
+        broadcast(flow, phasePayload(flow, STEP_SECONDS));
         Cssf.LOGGER.debug("[CSSF - MatchStartFlow] Queue {} advanced to name-tag vote ({} prefs collected)",
                 flow.key, flow.teamPrefs.size());
     }
@@ -220,61 +214,109 @@ public class MatchStartFlow {
         }
         Boolean nameTagsShow = show > hide;
         Map<UUID, String> prefs = new HashMap<>(flow.teamPrefs);
-        broadcast(flow, new MatchReadyPayload(MatchReadyPayload.STEP_DONE, "", "", 0));
+        broadcast(flow, new MatchReadyPayload(MatchReadyPayload.STEP_DONE, "", "", 0, 0, 0, 0));
 
         if (flow.debug) {
             // 调试流程：只播报不真正开局
             chatAll(flow, LangUtil.trs("cssf.msg.flow.debug_nametags_settled", show, hide));
             return;
         }
-        if (flow.mapId.equals("quick")) {
-            // 快速匹配：两步结果缓存，gateQuick 放行 QuickMatchEngine 管线开局
-            passedQuickResults.put(flow.key, new Object[]{prefs, nameTagsShow});
-            Cssf.LOGGER.info("[CSSF - MatchStartFlow] Quick flow {} concluded, releasing engine pipeline", flow.key);
-            return;
-        }
         QueueManager.getInstance().startMatchFromQueue(flow.mapId, flow.mode, flow.players, prefs, nameTagsShow);
         Cssf.LOGGER.info("[CSSF - MatchStartFlow] Flow concluded for queue {}: prefs={}", flow.key, prefs.size());
     }
 
-    // ==================== 快速匹配门控 ====================
+    // ==================== 快速匹配并入（与目标地图共用投票流程） ====================
 
     /**
-     * 【作用】快速匹配开局门控（人数达到任一地图开局要求时，须经开局投票+两步确认才允许开局）：
-     *         流程进行中 → 阻塞管线；两步结果已缓存 → 放行并携带结果（管线本秒开局）；
-     *         人满且无流程 → 发起开局投票并阻塞；未人满 → 放行（管线自然尝试，开局均会失败）。
-     * @param canStart 由 QuickMatchEngine 判定（直接开局或合并地图队列可达开局要求）
-     * @return 门控结果（block=true 时引擎本秒跳过开局管线，补位不受影响）
+     * 【作用】快速匹配达成某地图开局条件时发起或并入该地图的开局流程（与地图队列同用
+     *         一个投票流程）：该地图已有进行中流程 → 快速玩家并入（可参与当期投票，向其
+     *         下发当前阶段界面）；无流程 → 以"地图队列成员 + 快速玩家"合并发起投票。
+     *         投票未通过的 10 秒冷却期内 start() 不发起（返回 false，引擎本秒自然跳过）。
+     * @return true=这些快速玩家已被某流程覆盖（流程新建、并入或已存在）
      * 【被谁使用】QuickMatchEngine#tryQuickMatch。仅服务端。
      */
-    public synchronized QuickGate gateQuick(String mode, List<UUID> players, boolean canStart) {
-        String key = QUICK_KEY_PREFIX + mode;
-        if (flows.containsKey(key)) {
-            return new QuickGate(true, null, null);
-        }
-        Object[] passed = passedQuickResults.remove(key);
-        if (passed != null) {
-            @SuppressWarnings("unchecked")
-            Map<UUID, String> prefs = (Map<UUID, String>) passed[0];
-            Boolean nameTagsShow = (Boolean) passed[1];
-            return new QuickGate(false, prefs, nameTagsShow);
-        }
-        if (canStart) {
-            if (players.size() < 2) {
-                // 单人快速匹配：开局投票的 ≥2 票门槛在数学上不可能满足（必然失败并无限重发），
-                // 跳过流程直接放行管线开局（无偏好/默认名牌，由引擎默认处理）
-                return new QuickGate(false, null, null);
+    public synchronized boolean joinOrStartForMap(String mapId, String mode,
+                                                  List<UUID> mapQueuePlayers, List<UUID> quickPlayers) {
+        String key = QueueManager.queueKey(mapId, mode);
+        Flow flow = flows.get(key);
+        if (flow != null) {
+            // 并入：快速玩家加入当前流程（计入资格人数，可参与当期投票），并下发当前阶段界面
+            List<UUID> added = new ArrayList<>();
+            for (UUID uuid : quickPlayers) {
+                if (!flow.players.contains(uuid)) {
+                    flow.players.add(uuid);
+                    flow.onlineAtStart.add(uuid);
+                    added.add(uuid);
+                }
             }
-            start(key, "quick", mode, null, players);
-            return new QuickGate(true, null, null);
+            if (!added.isEmpty()) {
+                MatchReadyPayload payload = phasePayload(flow, remainingSecondsOf(flow));
+                MinecraftServer server = Cssf.getServer();
+                if (server != null) {
+                    for (UUID uuid : added) {
+                        ServerPlayerEntity player = server.getPlayerManager().getPlayer(uuid);
+                        if (player != null) NetworkHandler.sendMatchReady(player, payload);
+                    }
+                }
+                Cssf.LOGGER.info("[CSSF - MatchStartFlow] {} quick player(s) joined flow {} at phase {}",
+                        added.size(), key, flow.phase);
+            }
+            return true;
         }
-        return new QuickGate(false, null, null);
+        // 无流程：合并地图队列成员与快速玩家发起投票
+        MapConfig config = ConfigManager.getInstance().getMap(mapId);
+        if (config == null) return false;
+        List<UUID> combined = new ArrayList<>(mapQueuePlayers);
+        for (UUID uuid : quickPlayers) {
+            if (!combined.contains(uuid)) combined.add(uuid);
+        }
+        start(key, mapId, mode, config, combined);
+        return flows.containsKey(key);
+    }
+
+    /**
+     * 【作用】判断指定玩家中是否有任一者已处于进行中的开局流程（含全部阶段与全部模式）。
+     * 【被谁使用】QuickMatchEngine#tryQuickMatch（流程进行中时引擎本秒跳过）。仅服务端。
+     */
+    public synchronized boolean hasFlowForAny(List<UUID> players) {
+        for (Flow flow : flows.values()) {
+            for (UUID uuid : players) {
+                if (flow.players.contains(uuid)) return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 按流程当前阶段构造推送载荷：阶段①携带实时票数（同意/反对/资格人数），其余阶段票数为 0。
+     * 【被谁使用】start/joinOrStartForMap/concludeVote/advanceToNameTags/handleStartVote。仅服务端。
+     */
+    private MatchReadyPayload phasePayload(Flow flow, int remainingSeconds) {
+        if (flow.phase == PHASE_VOTE) {
+            int yes = countYes(flow.startVotes);
+            int no = flow.startVotes.size() - yes;
+            return new MatchReadyPayload(MatchReadyPayload.STEP_START_VOTE,
+                    flow.mapDisplay, QueueManager.modeDisplayName(flow.mode), remainingSeconds,
+                    yes, no, flow.onlineAtStart.size());
+        }
+        if (flow.phase == PHASE_TEAM) {
+            return new MatchReadyPayload(MatchReadyPayload.STEP_TEAM,
+                    flow.mapDisplay, QueueManager.modeDisplayName(flow.mode), remainingSeconds, 0, 0, 0);
+        }
+        return new MatchReadyPayload(MatchReadyPayload.STEP_NAMETAGS,
+                flow.mapDisplay, QueueManager.modeDisplayName(flow.mode), remainingSeconds, 0, 0, 0);
+    }
+
+    /** 计算流程当前步骤剩余秒数（向上保底 0）。 */
+    private static int remainingSecondsOf(Flow flow) {
+        return (int) Math.max(0, (flow.deadlineMillis - System.currentTimeMillis()) / 1000L);
     }
 
     // ==================== 玩家回包 ====================
 
     /**
-     * 【作用】阶段①回包：开局投票（target="YES"/"NO"）。
+     * 【作用】阶段①回包：开局投票（target="YES"/"NO"）。记录成功后向流程全体广播
+     *         携带实时票数的投票状况更新（同意/反对/资格人数 + 剩余秒数）。
      * 【被谁使用】NetworkHandler MATCH_READY_START_VOTE 分支。仅服务端。
      */
     public void handleStartVote(ServerPlayerEntity player, String target) {
@@ -287,6 +329,8 @@ public class MatchStartFlow {
         }
         player.sendMessage(LangUtil.tr("cssf.msg.flow.start_vote_recorded",
                 agree ? LangUtil.trs("cssf.msg.flow.vote_now") : LangUtil.trs("cssf.msg.flow.vote_later")), false);
+        // 投票实时状况：向流程全体推送更新后的票数（投票后弹窗实时展示）
+        broadcast(flow, phasePayload(flow, remainingSecondsOf(flow)));
     }
 
     /**
@@ -355,19 +399,22 @@ public class MatchStartFlow {
         player.sendMessage(LangUtil.tr("cssf.msg.flow.debug_start"), false);
         player.sendMessage(LangUtil.tr("cssf.msg.flow.match_success", player.getName().getString()), false);
         NetworkHandler.sendMatchReady(player, new MatchReadyPayload(MatchReadyPayload.STEP_TEAM,
-                flow.mapDisplay, QueueManager.modeDisplayName(flow.mode), STEP_SECONDS));
+                flow.mapDisplay, QueueManager.modeDisplayName(flow.mode), STEP_SECONDS, 0, 0, 0));
     }
 
     // ==================== 清理与工具 ====================
 
     /**
-     * 【作用】取消指定地图的进行中流程（队列被外部解散/地图被其他路径开局时调用，防僵死流程）。
+     * 【作用】取消指定地图的进行中流程（队列被外部解散/地图被其他路径开局时调用，防僵死流程）：
+     *         取消前向流程全体广播 DONE，关闭客户端确认界面并复位"用户已关闭弹窗"标记。
      * 【被谁使用】QueueManager#dissolveQueuesForMap。仅服务端。
      */
-    public void cancelByMap(String mapId) {
+    public synchronized void cancelByMap(String mapId) {
         flows.keySet().removeIf(key -> {
             Flow flow = flows.get(key);
-            return flow != null && flow.mapId.equals(mapId);
+            if (flow == null || !flow.mapId.equals(mapId)) return false;
+            broadcast(flow, new MatchReadyPayload(MatchReadyPayload.STEP_DONE, "", "", 0, 0, 0, 0));
+            return true;
         });
     }
 

@@ -455,7 +455,8 @@ public class QueueManager implements QueueApi {
     }
 
     /**
-     * 将玩家从其注册的全部地图队列与玩家映射中移除（开局成功后清理多地图队列的幽灵条目）。
+     * 将玩家从其注册的全部地图队列、玩家映射与快速队列中移除（开局成功后清理多地图队列的
+     * 幽灵条目；流程玩家含快速匹配并入者，一并移出快速队列）。
      * 【被谁使用】startMatchFromQueue（开局成功清理带走玩家）；服务端。
      */
     private void removeFromAllQueues(UUID uuid) {
@@ -463,12 +464,13 @@ public class QueueManager implements QueueApi {
             list.remove(uuid);
         }
         playerQueueMap.remove(uuid);
+        engine.removeFromQuickQueues(uuid);
     }
 
     /**
      * 地图成功开局后（先到先得）解散该图所有队列（两种模式，含同模式残余队列）：
      * 剩余玩家移出 queues/playerQueueMap 并收到模式开局提示。
-     * 【被谁使用】startMatchFromQueue（内部）、QuickMatchEngine#startQuickMatch（服务端）。
+     * 【被谁使用】startMatchFromQueue（内部）；服务端。
      */
     void dissolveQueuesForMap(String mapId, String startedMode) {
         MapConfig config = ConfigManager.getInstance().getMap(mapId);

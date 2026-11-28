@@ -37,7 +37,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 【作用】服务端对局核心管理器：创建/推进/结束对局会话（MatchSession），维护"玩家-会话"映射与对局内玩家状态（原点、游戏模式、竞技背包），负责胜负判定、结算恢复与 HUD/状态广播。
- * 【被谁使用】MatchScheduler#onSecondTick（每秒 tick）、QueueManager#startMatchFromQueue 与 QuickMatchEngine#startQuickMatch/#reinforceInto（开局/补位）、EventListener（重生/断线/击杀判定）、VoteManager（加时/踢人/无人结算）、NetworkHandler（购买/HUD/队列状态）、ModCommands（管理命令）；同时作为 MatchApi 的实现供外部 API 调用。均为服务端。
+ * 【被谁使用】MatchScheduler#onSecondTick（每秒 tick）、QueueManager#startMatchFromQueue 与 QuickMatchEngine#reinforceInto（开局/补位）、EventListener（重生/断线/击杀判定）、VoteManager（加时/踢人/无人结算）、NetworkHandler（购买/HUD/队列状态）、ModCommands（管理命令）；同时作为 MatchApi 的实现供外部 API 调用。均为服务端。
  */
 public class MatchManager implements MatchApi {
     private static MatchManager instance;
@@ -168,14 +168,14 @@ public class MatchManager implements MatchApi {
     }
 
     public boolean startMatch(String mapId, boolean competitive, List<ServerPlayerEntity> redPlayers, List<ServerPlayerEntity> bluePlayers) {
-        // 兼容旧签名：无队伍偏好与名牌预决定（快速匹配等路径），名牌按开局后投票流程
+        // 兼容旧签名：无队伍偏好与名牌预决定（命令/API 调用方），名牌按开局后投票流程
         return startMatch(mapId, competitive, redPlayers, bluePlayers, null, null);
     }
 
     /**
      * 按指定模式开局（完整版）：支持玩家队伍偏好与名牌预决定（匹配成功两步确认流程传入）。
-     * 【被谁使用】QueueManager#startMatchFromQueue（地图队列开局，携带偏好与名牌结果）、
-     *           兼容旧签名的重载（QuickMatchEngine#startQuickMatch 等快速匹配路径）；服务端。
+     * 【被谁使用】QueueManager#startMatchFromQueue（地图队列开局，快速匹配流程结束后同用此路径，
+     *           携带偏好与名牌结果）、兼容旧签名的重载；服务端。
      * @param competitive true=竞技模式（存/清背包、发默认装备、可用商店、允许友伤），false=休闲
      * @param teamPrefs   玩家偏爱队伍（uuid → "T"/"CT"/"NONE"）；爆破图且非空时预指定红队=T 方
      *                    （分队算法已按偏好预放置），回合状态机跳过随机攻防；null/死亡竞赛图忽略
@@ -326,7 +326,7 @@ public class MatchManager implements MatchApi {
     }
 
     /** 地图是否处于对局结束后的冷却期（冷却未过期的地图不可用于快速匹配）
-     * 【被谁使用】QuickMatchEngine#getAvailableMaps/#tryStartWithOtherQueue（筛选候选地图）、QueueManager#buildQueueStatusJson（队列页状态）；服务端。
+     * 【被谁使用】QuickMatchEngine#getAvailableMaps（筛选候选地图）、QueueManager#buildQueueStatusJson（队列页状态）；服务端。
      */
     public boolean isMapInCooldown(String mapId) {
         Long endTime = mapEndTime.get(mapId);

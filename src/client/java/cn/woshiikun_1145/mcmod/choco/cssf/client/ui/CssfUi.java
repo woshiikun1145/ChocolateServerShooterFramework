@@ -27,14 +27,12 @@ import org.lwjgl.opengl.GL30;
 /**
  * 【作用】CSSF 现代 GUI 底层绘制器：注册两个自定义 core shader（cssf:ui_blur 模糊采样、
  *         cssf:ui_rounded SDF 圆角矩形），提供全屏背景模糊与圆角矩形（可带描边）绘制方法。
- *         模糊实现（三步管线，与 Iris 光影兼容）：①捕获背景——世界渲染结束的时点
- *         （GameRendererWorldCaptureMixin 在 GameRenderer.renderWorld TAIL 注入）把主渲染目标
- *         颜色纹理拷贝到临时副本纹理（glCopyTexSubImage2D，规避"绘制目标与采样源同一纹理"
- *         的反馈环；该时点世界画面完整且无任何 GUI 内容，且避开 Iris 在世界与 GUI 之间改绑
- *         帧缓冲/解绑纹理单元的干扰）；②模糊着色——全屏四边形以模糊 shader
- *         按屏幕 UV（gl_FragCoord/uScreenSize）采样副本纹理计算模糊；③合成——模糊结果
- *         即 GUI 背景（显式绑定主 framebuffer 为绘制目标，防 Iris 等改绑），其上层再绘制
- *         按钮文字等 UI 元素（由调用方渲染顺序保证）。
+ *         模糊实现（三步管线，与 Iris 光影兼容）：①捕获背景——在模糊调用的时点把主渲染
+ *         目标颜色纹理实时拷贝到临时副本纹理（glCopyTexSubImage2D，规避"绘制目标与采样源
+ *         同一纹理"的反馈环；实时捕获保证模糊背景永远与当前画面一致，无残留）；
+ *         ②模糊着色——全屏四边形以模糊 shader 按屏幕 UV（gl_FragCoord/uScreenSize）采样
+ *         副本纹理计算模糊；③合成——模糊结果即 GUI 背景（显式绑定主 framebuffer 为绘制
+ *         目标，防 Iris 等改绑），其上层再绘制按钮文字等 UI 元素（由调用方渲染顺序保证）。
  *         圆角矩形在片段着色器内以 SDF 抗锯齿计算覆盖度，填充/描边颜色由 uniform 传入。
  *         全部绘制接受 GUI 缩放坐标（Screen 渲染坐标），内部按窗口 scale 换算为 fb 像素。
  * 【被谁使用】CssfClient（onInitializeClient 注册 shader）；MatchMenuScreen/ShopScreen/
@@ -50,45 +48,6 @@ public final class CssfUi {
     private static int fbCopyTexture = -1;
     private static int copyWidth = 0;
     private static int copyHeight = 0;
-
-    // 本帧世界画面已捕获标记：由 GameRendererWorldCaptureMixin 在 renderWorld HEAD 复位、
-    // TAIL（世界画面完整且无任何 GUI 内容的时点）捕获置位；drawWorldBlur 优先复用该捕获
-    private static boolean worldCapturedThisFrame = false;
-
-    /**
-     * 【作用】世界帧开始（GameRendererWorldCaptureMixin 在 GameRenderer.renderWorld HEAD 注入）：
-     *         复位"本帧已捕获世界画面"标记（世界未渲染时标记保持 false，模糊回退调用时点捕获）。
-     * 【被谁使用】GameRendererWorldCaptureMixin（mixin 配置自动应用）。仅客户端。
-     * 参数：无
-     * 返回值：无
-     */
-    public static void onWorldFrameBegin() {
-        worldCapturedThisFrame = false;
-    }
-
-    /**
-     * 【作用】世界帧结束（GameRendererWorldCaptureMixin 在 GameRenderer.renderWorld TAIL 注入）：
-     *         此刻主渲染目标里是完整的世界画面（世界+手，无任何 GUI 内容），且主帧缓冲刚由
-     *         原版/光影管线（Iris 最终 pass 写回后 bindWrite）完成绑定——立即把世界画面捕获到
-     *         副本纹理，供 GUI 阶段的背景模糊采样（Iris 兼容：避开世界渲染结束与 GUI 绘制之间
-     *         的所有帧缓冲/纹理单元状态变更）。捕获失败仅告警，模糊回退调用时点捕获。
-     * 【被谁使用】GameRendererWorldCaptureMixin（mixin 配置自动应用）。仅客户端。
-     * 参数：无
-     * 返回值：无
-     */
-    public static void onWorldFrameEnd() {
-        try {
-            Framebuffer fbo = MinecraftClient.getInstance().getFramebuffer();
-            int fbW = fbo.textureWidth;
-            int fbH = fbo.textureHeight;
-            if (fbW <= 0 || fbH <= 0) return;
-            copyFramebufferTexture(fbo, fbW, fbH);
-            worldCapturedThisFrame = true;
-        } catch (Exception e) {
-            worldCapturedThisFrame = false;
-            Cssf.LOGGER.warn("[CSSF - CssfUi] Failed to capture world framebuffer for blur", e);
-        }
-    }
 
     private CssfUi() {}
 
@@ -110,21 +69,18 @@ public final class CssfUi {
 
     /**
      * 【作用】绘制全屏背景模糊层（三步管线，Iris 光影兼容加固）：
-     *         ①捕获——默认复用世界帧捕获（renderWorld TAIL 时点，世界画面完整且无任何 GUI
-     *         内容，Iris 兼容）；forceRecapture=true（弹窗场景）强制调用时点重捕当前画面
-     *         （含宿主界面）；本帧未捕获时回退到调用时点拷贝；
+     *         ①捕获——在调用时点实时重捕当前画面到副本纹理（含世界与已绘制的宿主界面内容，
+     *         模糊背景永远与当前画面一致，无残留）；
      *         ②模糊——全屏四边形以模糊 shader 采样副本纹理（屏幕 UV 反算）；
      *         ③合成——模糊结果直接落屏为 GUI 背景，其上层由调用方绘制 UI 元素。
      *         兼容加固：绘制前显式把主 framebuffer 绑定为 GL_DRAW_FRAMEBUFFER 绘制目标
      *         并重绑副本纹理到采样单元（Iris 等会改绑帧缓冲/纹理单元，不显式绑定会
      *         画错目标/采错纹理），完成后恢复。
-     * @param radius 模糊半径（fb 像素；3.0 毛玻璃 / 5.5 高斯 / 4.0 均值档）
-     * @param forceRecapture true=调用时点强制重捕当前画面（弹窗场景，含宿主界面）
-     * 【被谁使用】CssfUi#drawConfiguredBlur（界面背景）/CssfUi#drawScreenBlur（弹窗背景）。
+     * 【被谁使用】CssfUi#drawConfiguredBlur（界面/弹窗背景统一入口）。
      * 参数：radius 模糊半径（fb 像素）
      * 返回值：无
      */
-    private static void drawWorldBlur(float radius, boolean forceRecapture) {
+    private static void drawWorldBlur(float radius) {
         if (blurShader == null) return;
         MinecraftClient client = MinecraftClient.getInstance();
         Framebuffer fbo = client.getFramebuffer();
@@ -132,12 +88,8 @@ public final class CssfUi {
         int fbH = fbo.textureHeight;
         if (fbW <= 0 || fbH <= 0) return;
 
-        // ---- ① 捕获背景：优先复用世界帧捕获（renderWorld TAIL 时点，世界画面完整且无 GUI，
-        //         Iris 兼容）；弹窗等需要"含宿主画面"的场景强制调用时点重捕；
-        //         极端场景（无世界帧渲染）回退到调用时点捕获
-        if (forceRecapture || !worldCapturedThisFrame) {
-            copyFramebufferTexture(fbo, fbW, fbH);
-        }
+        // ---- ① 捕获背景：调用时点实时拷贝当前画面（世界 + 已绘制内容）到副本纹理
+        copyFramebufferTexture(fbo, fbW, fbH);
 
         RenderSystem.enableBlend();
         RenderSystem.defaultBlendFunc();
@@ -198,12 +150,15 @@ public final class CssfUi {
     }
 
     /**
-     * 【作用】按客户端配置的模糊模式绘制全屏背景（各界面背景统一入口）：
+     * 【作用】按客户端配置的模糊模式绘制全屏背景（界面与弹窗背景统一入口）：
      *         frosted_glass 毛玻璃（radius 3.0，默认）/ gaussian 高斯模糊（radius 5.5，最强）/
      *         box 均值模糊（radius 4.0，中档）/ mask 半透明遮罩（无模糊）/ none 不模糊。
      *         前三种共用同一模糊管线（差异仅半径），配置在设置页"显示"区切换，下一帧渲染即生效。
-     *         采样源 = 世界帧捕获（renderWorld TAIL 时点的纯世界画面，Iris 兼容）。
-     * 【被谁使用】MatchMenuScreen/ShopScreen/MatchReadyScreen 渲染主入口（界面背景）。
+     *         采样源 = 调用时点实时捕获的当前画面（世界 + 宿主界面已绘制内容，无残留）：
+     *         界面场景在界面自身元素绘制前调用（捕获世界）；弹窗场景在宿主界面内容绘制完成后
+     *         调用（捕获"完整菜单"画面，不透明模糊层物理盖住全部宿主文字/控件）。
+     * 【被谁使用】MatchMenuScreen/ShopScreen/MatchReadyScreen 渲染主入口（界面背景）、
+     *           PopupNotice#render（弹窗背景）。仅客户端。
      */
     public static void drawConfiguredBlur() {
         String mode = cn.woshiikun_1145.mcmod.choco.cssf.client.cache.ClientConfig.getBlurMode();
@@ -211,37 +166,14 @@ public final class CssfUi {
             case cn.woshiikun_1145.mcmod.choco.cssf.client.cache.ClientConfig.BLUR_NONE -> {
                 // 不模糊：跳过绘制
             }
-            case cn.woshiikun_1145.mcmod.choco.cssf.client.cache.ClientConfig.BLUR_GAUSSIAN -> drawWorldBlur(5.5f, false);
+            case cn.woshiikun_1145.mcmod.choco.cssf.client.cache.ClientConfig.BLUR_GAUSSIAN -> drawWorldBlur(5.5f);
             // 均值模糊：radius 4.0（与高斯共用采样核，半径档位区分强度）
-            case cn.woshiikun_1145.mcmod.choco.cssf.client.cache.ClientConfig.BLUR_BOX -> drawWorldBlur(4.0f, false);
+            case cn.woshiikun_1145.mcmod.choco.cssf.client.cache.ClientConfig.BLUR_BOX -> drawWorldBlur(4.0f);
             // 半透明遮罩：不做模糊，仅叠一层半透明灰色（50% 中灰）
             case cn.woshiikun_1145.mcmod.choco.cssf.client.cache.ClientConfig.BLUR_MASK ->
                     drawScreenMask(0x80808080);
             // 默认毛玻璃（含未知值兜底）
-            default -> drawWorldBlur(3.0f, false);
-        }
-    }
-
-    /**
-     * 【作用】弹窗背景模糊（PopupNotice 专用）：与 drawConfiguredBlur 同配置，但强制在
-     *         调用时点重新捕获当前画面（世界 + 宿主界面已绘制内容）再模糊——弹窗背后是
-     *         "模糊的完整菜单"，不透明模糊层物理盖住全部宿主文字/控件，杜绝残留。
-     *         模糊模式 = mask/none 时无模糊层，宿主内容仅被弹窗自带遮罩压暗（模式语义）。
-     * 【被谁使用】PopupNotice#render（宿主内容绘制完成后调用）。仅客户端。
-     * 参数：无
-     * 返回值：无
-     */
-    public static void drawScreenBlur() {
-        String mode = cn.woshiikun_1145.mcmod.choco.cssf.client.cache.ClientConfig.getBlurMode();
-        switch (mode) {
-            case cn.woshiikun_1145.mcmod.choco.cssf.client.cache.ClientConfig.BLUR_NONE -> {
-                // 不模糊：跳过绘制
-            }
-            case cn.woshiikun_1145.mcmod.choco.cssf.client.cache.ClientConfig.BLUR_GAUSSIAN -> drawWorldBlur(5.5f, true);
-            case cn.woshiikun_1145.mcmod.choco.cssf.client.cache.ClientConfig.BLUR_BOX -> drawWorldBlur(4.0f, true);
-            case cn.woshiikun_1145.mcmod.choco.cssf.client.cache.ClientConfig.BLUR_MASK ->
-                    drawScreenMask(0x80808080);
-            default -> drawWorldBlur(3.0f, true);
+            default -> drawWorldBlur(3.0f);
         }
     }
 

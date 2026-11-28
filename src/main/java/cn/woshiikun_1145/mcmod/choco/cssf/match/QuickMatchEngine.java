@@ -23,7 +23,8 @@ import java.util.UUID;
 /**
  * 快速匹配引擎（自 QueueManager 簇 F 提取，逻辑逐字保留）。
  * 持有按模式独立的快速队列状态，通过回引用访问 QueueManager 的地图队列与玩家映射。
- * 匹配管线保持：直接开局 → 跨队列合并 → 超时补位，绝不混合两种模式。
+ * 匹配管线保持：开局投票发起/并入（与目标地图共用 MatchStartFlow 流程）→ 超时补位，
+ * 绝不混合两种模式。
  * 【被谁使用】仅由 QueueManager 创建并持有（字段 engine），入口 tryQuickMatch 由 QueueManager#tryMatch 每秒驱动；服务端。
  */
 final class QuickMatchEngine {
@@ -96,8 +97,12 @@ final class QuickMatchEngine {
     // ==================== 快速匹配（按模式独立） ====================
 
     /**
-     * 【作用】快速匹配主流程（每秒一次）：按模式独立执行"直接开局 → 跨队列合并 → 超时强制开局/补位"三级管线。
-     *         等待计时按模式独立累计，两种模式互不干扰超时节奏。
+     * 【作用】快速匹配主流程（每秒一次）：按模式独立执行"开局投票发起/并入 → 超时补位"两级管线。
+     *         达成开局条件（直接满足或合并同模式地图队列可达）时，经 MatchStartFlow#joinOrStartForMap
+     *         发起或并入目标地图的开局投票流程（与地图队列共用同一投票流程），本秒阻塞；
+     *         流程进行中（本模式快速玩家已在流程内）同样阻塞并重置超时计时。
+     *         未达成开局条件且超过 quickTimeout 秒 → 补位流程（加入已有对局，不经开局投票）。
+     *         两种模式的快速队列各自独立处理（等待计时也按模式独立），绝不混合。
      * 【被谁使用】QueueManager#tryMatch（服务端每秒驱动）。
      */
     void tryQuickMatch() {
@@ -109,11 +114,6 @@ final class QuickMatchEngine {
         GlobalConfig globalConfig = ConfigManager.getInstance().getGlobalConfig();
         int quickTimeout = globalConfig != null ? globalConfig.getQuickTimeout() : 30;
 
-        // 流程（每秒一次，与文档一致）：
-        // 1) 优先搜索未占用且不在冷却的地图直接开局（逐张尝试，人数达到该图两队最低之和即可）；
-        // 2) 人数不足时与同模式的地图队列合并开局；
-        // 3) 超过 quickTimeout 秒仍无法开局才进入补位流程。
-        // 两种模式的快速队列各自独立处理（等待计时也按模式独立），绝不混合
         List<String> availableMaps = getAvailableMaps();
 
         for (String mode : QueueManager.MODES) {
@@ -122,46 +122,45 @@ final class QuickMatchEngine {
                 quickWaitSeconds.remove(mode);
                 continue;
             }
-            // 【新匹配流程门控】人数达到开局要求（直接开局或合并地图队列）时，须经开局投票 +
-            // 两步确认（队伍偏好/名牌投票）才允许开局；门控期间重置超时计时（投票与确认
-            // 合计约 30 秒，若计超时会立即触发强制开局绕过投票）
             int waited = quickWaitSeconds.merge(mode, 1, Integer::sum);
             boolean timeout = waited >= quickTimeout;
             List<UUID> players = new ArrayList<>(queue);
-            boolean canStart = canQuickStart(mode, players, availableMaps);
-            MatchStartFlow.QuickGate gate = MatchStartFlow.getInstance().gateQuick(mode, players, canStart);
-            if (gate.block) {
+
+            // 开局投票流程进行中（本模式快速玩家已在某流程内）→ 本秒跳过并重置超时计时
+            // （投票与确认合计约 30 秒，若计超时会在流程结束后立即误触补位）
+            if (MatchStartFlow.getInstance().hasFlowForAny(players)) {
                 quickWaitSeconds.remove(mode);
                 continue;
             }
-            Map<UUID, String> prefs = gate.prefs;
-            Boolean nameTagsShow = gate.nameTagsShow;
 
-            // 1) 直接开局：随机顺序逐张候选地图尝试，避开单张地图人数要求过高导致的漏配
-            boolean leftQueue = false;
-            if (!timeout) {
+            boolean canStart = canQuickStart(mode, players, availableMaps);
+            if (canStart) {
+                // 发起/并入目标地图的开局投票流程：随机顺序逐张候选地图尝试（与地图队列
+                // 同用一个投票流程）；已有该图流程则直接并入当期投票。joinOrStartForMap
+                // 返回 false 通常是投票未通过的 10 秒冷却期内（start() 内部拒绝），本秒自然跳过
                 List<String> candidates = new ArrayList<>(availableMaps);
                 Collections.shuffle(candidates);
+                boolean joined = false;
                 for (String mapId : candidates) {
-                    if (startQuickMatch(mapId, mode, players, false, prefs, nameTagsShow)) {
-                        leftQueue = true;
+                    MapConfig config = ConfigManager.getInstance().getMap(mapId);
+                    if (config == null) continue;
+                    List<UUID> mapQueue = qm.queues.get(QueueManager.queueKey(mapId, mode));
+                    List<UUID> mapPlayers = mapQueue == null ? List.of() : mapQueue;
+                    if (players.size() + mapPlayers.size() < config.getTotalMinPlayers()) continue;
+                    if (MatchStartFlow.getInstance().joinOrStartForMap(mapId, mode, mapPlayers, players)) {
+                        joined = true;
                         break;
                     }
                 }
+                if (joined) {
+                    quickWaitSeconds.remove(mode);
+                }
+                continue;
             }
 
-            // 2) 跨队列合并开局（仅与同模式地图队列合并）
-            if (!leftQueue && tryStartWithOtherQueue(players, mode, prefs, nameTagsShow)) {
-                leftQueue = true;
-            }
-
-            // 3) 超时：强制开局（直接开局 → 补位；开局部分同样携带两步确认结果）
-            if (!leftQueue && timeout) {
-                forceStartQuickMatch(players, mode, prefs, nameTagsShow);
-            }
-
-            // 该模式队列已清空（全部开局/补位成功）或超时轮已执行：重置该模式等待计时
-            if (leftQueue || timeout || quickQueueOf(mode).isEmpty()) {
+            // 未达成开局条件且超时 → 补位流程（补位加入已有对局，不经开局投票）
+            if (timeout) {
+                tryReinforcement(players, mode);
                 quickWaitSeconds.remove(mode);
             }
         }
@@ -169,7 +168,7 @@ final class QuickMatchEngine {
 
     /**
      * 【作用】收集当前可用（已启用、未冷却、无进行中对局）的地图 ID 列表。
-     * 【被谁使用】tryQuickMatch 直接开局、forceStartQuickMatch 超时强制开局（服务端内部）。
+     * 【被谁使用】tryQuickMatch（候选地图列表，服务端内部）。
      */
     private List<String> getAvailableMaps() {
         List<String> available = new ArrayList<>();
@@ -215,50 +214,6 @@ final class QuickMatchEngine {
     }
 
     /**
-     * 跨队列合并开局（限同模式）：搜索该模式的其他地图队列，
-     * 若快速队列 + 某地图队列的人数达到该图两队最低人数之和（minRedPlayers + minBluePlayers），
-     * 则合并开该队列的地图。开局成功后被带走的玩家会同时移出快速队列与该地图队列，
-     * 该图其余队列（含另一模式）被解散。
-     * 【被谁使用】tryQuickMatch（服务端内部，直接开局失败后尝试合并）。
-     * @return 是否成功开局
-     */
-    private boolean tryStartWithOtherQueue(List<UUID> quickPlayers, String mode,
-                                           Map<UUID, String> prefs, Boolean nameTagsShow) {
-        ServerWorld world = QueueManager.getWorld();
-        if (world == null || quickPlayers.isEmpty()) return false;
-
-        for (String key : new ArrayList<>(qm.queues.keySet())) {
-            List<UUID> mapQueue = qm.queues.get(key);
-            if (mapQueue == null) continue;
-            // 快速队列(mode M) 只与同模式 M 的地图队列合并
-            if (!mode.equals(QueueManager.modeOf(key))) continue;
-
-            String mapId = QueueManager.mapIdOf(key);
-            MapConfig config = ConfigManager.getInstance().getMap(mapId);
-            if (config == null || !config.isEnabled()) continue;
-            if (MatchManager.getInstance().isMapInCooldown(mapId)) continue;
-
-            boolean inUse = MatchManager.getInstance().getAllActiveSessions().stream()
-                    .anyMatch(s -> s.getMapName().equals(mapId) &&
-                            s.getPhase() != MatchSession.GamePhase.ENDED);
-            if (inUse) continue;
-
-            List<UUID> queued = new ArrayList<>(mapQueue);
-            if (quickPlayers.size() + queued.size() < config.getTotalMinPlayers()) continue;
-
-            // 合并两路人马开该队列的地图（内部会移出快速队列与 playerQueueMap，
-            // 并通过 dissolveQueuesForMap 解散该图全部队列，无需再清理本地 teamMap 引用）
-            List<UUID> combined = new ArrayList<>(quickPlayers);
-            combined.addAll(queued);
-            if (startQuickMatch(mapId, mode, combined, false, prefs, nameTagsShow)) {
-                Cssf.LOGGER.info("[CSSF - QueueManager] Quick match ({}) merged with {} queued players on map {}", mode, queued.size(), mapId);
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /**
      * 超时后的补位流程（限同模式对局）：
      * 【修复】候选筛选重写——旧实现以"两队最低人数均 >1 且上限不低于下限"硬编码分桶，
      *         1v1 图、上限低于下限的图会被完全排除出候选（两种补位模式都可能实际失效），
@@ -266,7 +221,7 @@ final class QuickMatchEngine {
      *         新逻辑：逐个会话按其地图的补位模式（reinforcementMode）与当前人数计算
      *         实际补位名额，无名额跳过；有名额的会话按 CONDITIONAL（补到下限）优先、
      *         ALWAYS（补到上限/无上限）殿后排序，逐个尝试直至补位成功。
-     * 【被谁使用】forceStartQuickMatch（服务端内部，超时且无法直接开局时补位）。
+     * 【被谁使用】tryQuickMatch（服务端内部，未达成开局条件且超时后补位）。
      * @return 是否有玩家成功补位
      */
     private boolean tryReinforcement(List<UUID> players, String mode) {
@@ -414,65 +369,6 @@ final class QuickMatchEngine {
         return false;
     }
 
-    /**
-     * @param mode   快速队列所属匹配模式
-     * @param notify 开局失败时是否向玩家发送提示（超时前的静默重试传 false，避免刷屏）
-     * 【被谁使用】tryQuickMatch 直接开局、tryStartWithOtherQueue 合并开局、forceStartQuickMatch 超时强制开局（均服务端内部）。
-     * @return 是否成功开局
-     */
-    /**
-     * 快速匹配开局：携带两步确认结果（队伍偏好/名牌预决定），开局后按偏好分队。
-     * @param prefs        玩家偏爱队伍（gateQuick 放行结果；null=未收集，开局走随机攻防）
-     * @param nameTagsShow 名牌投票预决定（null=未收集，开局后按原投票流程）
-     */
-    private boolean startQuickMatch(String mapId, String mode, List<UUID> players, boolean notify,
-                                    Map<UUID, String> prefs, Boolean nameTagsShow) {
-        ServerWorld world = QueueManager.getWorld();
-        if (world == null) return false;
-
-        MapConfig config = ConfigManager.getInstance().getMap(mapId);
-        int minRed = config != null ? config.getMinRedPlayers() : 1;
-        int minBlue = config != null ? config.getMinBluePlayers() : 1;
-        // 人数需达到该图两队最低人数之和才能开局
-        if (players.size() < minRed + minBlue) return false;
-
-        // 开局时才分配队伍（与地图队列开局共用分队核心）
-        List<ServerPlayerEntity> redPlayers = new ArrayList<>();
-        List<ServerPlayerEntity> bluePlayers = new ArrayList<>();
-        splitIntoTeams(config, players, world, redPlayers, bluePlayers);
-
-        // 在线人数不足两队最低人数（如部分玩家离线）时无法开局
-        if (redPlayers.size() < minRed || bluePlayers.size() < minBlue) return false;
-
-        if (!MatchManager.getInstance().startMatch(mapId, QueueManager.isCompetitiveMode(mode), redPlayers, bluePlayers,
-                prefs, nameTagsShow)) {
-            if (notify) {
-                for (ServerPlayerEntity p : redPlayers) {
-                    p.sendMessage(LangUtil.tr("cssf.msg.quick.match_failed_wait"), false);
-                }
-                for (ServerPlayerEntity p : bluePlayers) {
-                    p.sendMessage(LangUtil.tr("cssf.msg.quick.match_failed_wait"), false);
-                }
-            }
-            return false;
-        }
-
-        for (ServerPlayerEntity p : redPlayers) {
-            removeFromQuickQueues(p.getUuid());
-            qm.playerQueueMap.remove(p.getUuid());
-        }
-        for (ServerPlayerEntity p : bluePlayers) {
-            removeFromQuickQueues(p.getUuid());
-            qm.playerQueueMap.remove(p.getUuid());
-        }
-
-        // 先到先得：本图已被占用，解散该图所有队列（含另一模式）
-        qm.dissolveQueuesForMap(mapId, mode);
-
-        Cssf.LOGGER.info("[CSSF - QueueManager] Quick match ({}) started on {} with {} players", mode, mapId, players.size());
-        return true;
-    }
-
     // ==================== 开局分队核心（快速匹配与地图队列开局共用） ====================
 
     /**
@@ -483,7 +379,7 @@ final class QuickMatchEngine {
      *         ③ 仅当不存在任何"整块分配能满足双方下限"的组合时才允许拆散（双侧上限都放不下整块的块、
      *           与下限修正时无法整块迁移的情形），拆散时最小化拆分人数。
      *         离线玩家在分队时被丢弃。
-     * 【被谁使用】QueueManager#startMatchFromQueue（地图队列开局）与本类 startQuickMatch（快速匹配开局）；服务端。
+     * 【被谁使用】QueueManager#startMatchFromQueue（地图队列开局，快速匹配流程结束后同用此路径）；服务端。
      */
     void splitIntoTeams(MapConfig config, List<UUID> players, ServerWorld world,
                         List<ServerPlayerEntity> redOut, List<ServerPlayerEntity> blueOut) {
@@ -496,7 +392,7 @@ final class QuickMatchEngine {
      *    （红队将由 startMatch 预指定为 T 方），超出该队上限的回落到无偏好名单；
      * ② 其余玩家（含无偏好/死亡竞赛图全部）走原算法：战队块整块分配 → 散人交替平衡 →
      *    待拆块逐人安置 → 两队最低人数修正；离线玩家在分队时被丢弃。
-     * 【被谁使用】QueueManager#startMatchFromQueue（地图队列开局）与本类 startQuickMatch（快速匹配开局）；服务端。
+     * 【被谁使用】QueueManager#startMatchFromQueue（地图队列开局，快速匹配流程结束后同用此路径）；服务端。
      */
     void splitIntoTeams(MapConfig config, List<UUID> players, ServerWorld world,
                         List<ServerPlayerEntity> redOut, List<ServerPlayerEntity> blueOut,
@@ -672,25 +568,6 @@ final class QuickMatchEngine {
             if (c != null) groups.computeIfAbsent(c, k -> new ArrayList<>()).add(p);
         }
         return groups;
-    }
-
-    /**
-     * 【作用】超时强制开局：随机逐张尝试可用地图直接开局，全部失败则进入同模式补位流程。
-     * 【被谁使用】tryQuickMatch（服务端内部，等待超过 quickTimeout 秒后调用）。
-     */
-    private void forceStartQuickMatch(List<UUID> players, String mode, Map<UUID, String> prefs, Boolean nameTagsShow) {
-        // 优先找可用地图：随机顺序逐张尝试（避开单张地图人数要求过高导致的漏配）
-        List<String> available = getAvailableMaps();
-        Collections.shuffle(available);
-        for (String mapId : available) {
-            if (startQuickMatch(mapId, mode, players, false, prefs, nameTagsShow)) {
-                return;
-            }
-        }
-
-        // 所有地图都在使用或开局失败 → 按补位规则补位（限定同模式对局）；
-        // 无法补位时玩家留在队列中等待下一轮超时重试（不发送误导性失败消息）
-        tryReinforcement(players, mode);
     }
 
     // ==================== 战队聚组分队辅助 ====================

@@ -238,21 +238,26 @@ public class ClientNetworkHandler {
         // ========== 匹配成功两步确认流程接收 ==========
         ClientPlayNetworking.registerGlobalReceiver(cn.woshiikun_1145.mcmod.choco.cssf.network.payload.MatchPayloads.MatchReadyPayload.ID,
                 (payload, context) -> ClientModGuardian.exec(context, "S2C MatchReady", () -> {
-                    // DONE：流程结束（开局已发起），关闭确认界面并恢复原有界面
+                    // DONE：流程结束（开局已发起/投票未通过/流程被取消），清除"用户已关闭弹窗"
+                    // 标记（恢复后续投票弹窗可打开）并关闭确认界面恢复原有界面
                     if (cn.woshiikun_1145.mcmod.choco.cssf.network.payload.MatchPayloads.MatchReadyPayload.STEP_DONE.equals(payload.step())) {
+                        cn.woshiikun_1145.mcmod.choco.cssf.client.screen.MatchReadyScreen.clearUserClosed();
                         if (context.client().currentScreen instanceof cn.woshiikun_1145.mcmod.choco.cssf.client.screen.MatchReadyScreen s) {
                             s.close();
                         }
                         return;
                     }
-                    // TEAM/NAMETAGS/START_VOTE：已在确认界面则原地推进阶段；
-                    // 否则覆盖当前任意界面打开（原界面保留在其下渲染，毛玻璃 + 弹窗叠加其上）
+                    // START_VOTE/TEAM/NAMETAGS：已在确认界面则原地推进阶段（同为开局投票阶段时
+                    // 仅刷新实时票数）；否则覆盖当前任意界面打开——但用户本轮已主动关闭弹窗时
+                    // 不再重开（服务端按默认值推进；新一轮投票由 DONE 清标记后恢复打开）
                     if (context.client().currentScreen instanceof cn.woshiikun_1145.mcmod.choco.cssf.client.screen.MatchReadyScreen s) {
-                        s.updateTo(payload.step(), payload.mapName(), payload.modeName(), payload.remainingSeconds());
-                    } else {
+                        s.updateTo(payload.step(), payload.mapName(), payload.modeName(), payload.remainingSeconds(),
+                                payload.yesVotes(), payload.noVotes(), payload.totalVoters());
+                    } else if (!cn.woshiikun_1145.mcmod.choco.cssf.client.screen.MatchReadyScreen.isUserClosed()) {
                         context.client().setScreen(new cn.woshiikun_1145.mcmod.choco.cssf.client.screen.MatchReadyScreen(
                                 payload.step(), payload.mapName(), payload.modeName(),
-                                payload.remainingSeconds(), context.client().currentScreen));
+                                payload.remainingSeconds(), payload.yesVotes(), payload.noVotes(),
+                                payload.totalVoters(), context.client().currentScreen));
                     }
                 }));
 

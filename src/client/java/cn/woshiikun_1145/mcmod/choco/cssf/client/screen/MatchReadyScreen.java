@@ -11,24 +11,32 @@ import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.text.Text;
+import org.lwjgl.glfw.GLFW;
 
 import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 【作用】匹配成功确认界面（弹出式，服务端两步流程驱动）：
- *         第一步（step=TEAM）提示匹配成功并询问偏爱队伍（T 方 / CT 方 / 无偏好），
- *         第二步（step=NAMETAGS）名牌显示投票（显示 / 隐藏）；每步 10 秒倒计时，
- *         超时由服务端按默认值处理（偏好=无偏好、投票=弃票），客户端无需本地兜底提交。
+ * 【作用】匹配成功确认界面（弹出式，服务端三阶段流程驱动）：
+ *         阶段①（step=START_VOTE）开局投票（立刻开局/稍后），投票后实时展示投票状况
+ *         （同意/反对/资格人数），此时可经关闭按钮或 ESC 提前关闭弹窗（服务端照常推进）；
+ *         阶段②（step=TEAM）队伍偏好（T 方 / CT 方 / 无偏好），阶段③（step=NAMETAGS）
+ *         名牌显示投票（显示 / 隐藏）；每步 10 秒倒计时，超时由服务端按默认值处理
+ *         （投票=反对、偏好=无偏好、名牌=弃票），客户端无需本地兜底提交。
  *         收到 step=DONE（开局已发起）时自动关闭。瞬开瞬关，不暂停游戏。
- * 【被谁使用】ClientNetworkHandler 的 MatchReadyPayload 接收器（收到 TEAM/NAMETAGS 时打开/更新，
- *           收到 DONE 时关闭）。
+ * 【被谁使用】ClientNetworkHandler 的 MatchReadyPayload 接收器（收到 START_VOTE/TEAM/NAMETAGS
+ *           时打开/更新，收到 DONE 时关闭）。
  */
 @Environment(EnvType.CLIENT)
 public class MatchReadyScreen extends Screen {
 
     private static final int PANEL_W = 300;
     private static final int PANEL_H = 170;
+
+    /** 用户主动关闭标记（静态，跨界面实例）：开局投票提交后用户经关闭按钮/ESC 关闭弹窗时置位；
+     *  置位期间服务端 TEAM/NAMETAGS 推进与投票更新不再重开弹窗（服务端按默认值推进）；
+     *  收到 DONE（流程结束/取消）时清位，恢复后续投票弹窗可正常打开。 */
+    private static boolean userClosed = false;
 
     /** 被本界面覆盖的原有界面（打开前客户端的当前界面）：渲染时先绘制它再叠毛玻璃与弹窗，
      *  关闭（DONE/确定后）时恢复回该界面——弹窗表现为"在原有界面之上"而非替换。 */
@@ -41,29 +49,59 @@ public class MatchReadyScreen extends Screen {
     private long deadline;
     /** 已提交本步选择（提交后按钮区替换为等待提示） */
     private boolean submitted = false;
+    /** 开局投票实时票数（服务端投票更新广播推送，仅 START_VOTE 阶段有效） */
+    private int yesVotes;
+    private int noVotes;
+    private int totalVoters;
 
     /** 本帧按钮命中表（render 期登记，mouseClicked 命中执行动作） */
     private final List<ChoiceBtn> buttons = new ArrayList<>();
     private record ChoiceBtn(int x, int y, int w, int h, String action) {}
 
-    public MatchReadyScreen(String step, String mapName, String modeName, int remainingSeconds, Screen behind) {
+    public MatchReadyScreen(String step, String mapName, String modeName, int remainingSeconds,
+                            int yesVotes, int noVotes, int totalVoters, Screen behind) {
         super(LangUtil.tr("cssf.gui.ready.title"));
         this.behind = behind;
-        applyStep(step, mapName, modeName, remainingSeconds);
+        applyStep(step, mapName, modeName, remainingSeconds, yesVotes, noVotes, totalVoters);
     }
 
-    /** 服务端阶段推进时更新本界面状态（保持底层原有界面不变）。 */
-    public void updateTo(String step, String mapName, String modeName, int remainingSeconds) {
-        applyStep(step, mapName, modeName, remainingSeconds);
+    /**
+     * 服务端阶段推进/投票更新时更新本界面状态（保持底层原有界面不变）。
+     * 同为开局投票阶段（投票更新广播）时保留已提交状态与倒计时，仅刷新实时票数。
+     */
+    public void updateTo(String step, String mapName, String modeName, int remainingSeconds,
+                         int yesVotes, int noVotes, int totalVoters) {
+        if (MatchReadyPayload.STEP_START_VOTE.equals(this.step)
+                && MatchReadyPayload.STEP_START_VOTE.equals(step)) {
+            this.yesVotes = yesVotes;
+            this.noVotes = noVotes;
+            this.totalVoters = totalVoters;
+            return;
+        }
+        applyStep(step, mapName, modeName, remainingSeconds, yesVotes, noVotes, totalVoters);
     }
 
-    private void applyStep(String step, String mapName, String modeName, int remainingSeconds) {
+    private void applyStep(String step, String mapName, String modeName, int remainingSeconds,
+                           int yesVotes, int noVotes, int totalVoters) {
         this.step = step;
         this.mapName = mapName;
         this.modeName = modeName;
         this.deadline = System.currentTimeMillis() + Math.max(0, remainingSeconds) * 1000L;
+        this.yesVotes = yesVotes;
+        this.noVotes = noVotes;
+        this.totalVoters = totalVoters;
         this.submitted = false;
         this.buttons.clear();
+    }
+
+    /** 本轮用户是否已主动关闭弹窗（ClientNetworkHandler 接收器判断是否重开界面）。 */
+    public static boolean isUserClosed() {
+        return userClosed;
+    }
+
+    /** 清除用户关闭标记（收到 DONE 时调用，恢复后续投票弹窗可正常打开）。 */
+    public static void clearUserClosed() {
+        userClosed = false;
     }
 
     @Override
@@ -79,6 +117,8 @@ public class MatchReadyScreen extends Screen {
         if (behind != null) {
             behind.render(context, mouseX, mouseY, delta);
         }
+        // 先提交批处理内容（保证 behind 界面完整落屏），模糊实时捕获当前画面（无残留）
+        context.draw();
         CssfUi.drawConfiguredBlur();
         int px = (this.width - PANEL_W) / 2;
         int py = (this.height - PANEL_H) / 2;
@@ -122,10 +162,24 @@ public class MatchReadyScreen extends Screen {
                 LangUtil.tr("cssf.gui.ready.countdown", remaining), cx, y, remaining <= 3 ? ModernUi.DANGER : ModernUi.TEXT_SECONDARY);
         y += 20;
 
-        // 按钮区（提交后显示等待提示；动作在 mouseClicked 统一命中执行）
+        // 按钮区（提交后显示实时投票状况/等待提示；动作在 mouseClicked 统一命中执行）
         if (submitted) {
-            context.drawCenteredTextWithShadow(textRenderer, LangUtil.tr("cssf.gui.ready.submitted"),
-                    cx, y + 6, ModernUi.TEXT_SECONDARY);
+            if (voteStep) {
+                // 开局投票：实时投票状况（服务端投票更新广播推送）+ 关闭按钮（投票后可提前关闭弹窗）
+                context.drawCenteredTextWithShadow(textRenderer,
+                        LangUtil.tr("cssf.gui.ready.vote_status", yesVotes, noVotes, totalVoters),
+                        cx, y + 4, ModernUi.TEXT_SECONDARY);
+                int bw = 125;
+                int bx = cx - bw / 2;
+                int by = y + 24;
+                boolean hover = ModernUi.inRect(mouseX, mouseY, bx, by, bw, 20);
+                ModernUi.accentButton(context, textRenderer, bx, by, bw, 20,
+                        LangUtil.trs("cssf.gui.ready.btn_close"), hover, false);
+                buttons.add(new ChoiceBtn(bx, by, bw, 20, "CLOSE"));
+            } else {
+                context.drawCenteredTextWithShadow(textRenderer, LangUtil.tr("cssf.gui.ready.submitted"),
+                        cx, y + 6, ModernUi.TEXT_SECONDARY);
+            }
         } else if (voteStep) {
             int bw = 125;
             int gap = 10;
@@ -159,20 +213,27 @@ public class MatchReadyScreen extends Screen {
 
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
-        if (button == 0 && !submitted) {
-            // 按步骤路由回包动作：开局投票 / 队伍偏好 / 名牌投票
-            MatchActionPayload.ActionType action;
-            if (MatchReadyPayload.STEP_START_VOTE.equals(step)) {
-                action = MatchActionPayload.ActionType.MATCH_READY_START_VOTE;
-            } else if (MatchReadyPayload.STEP_TEAM.equals(step)) {
-                action = MatchActionPayload.ActionType.MATCH_READY_TEAM;
-            } else {
-                action = MatchActionPayload.ActionType.MATCH_READY_VOTE;
-            }
+        if (button == 0) {
             for (ChoiceBtn b : buttons) {
                 if (ModernUi.inRect(mouseX, mouseY, b.x(), b.y(), b.w(), b.h())) {
-                    ClientPlayNetworking.send(new MatchActionPayload(action, "", 0, b.action()));
-                    submitted = true;
+                    // 关闭按钮（投票提交后的提前关闭）：本地直接关闭，不发回包
+                    if ("CLOSE".equals(b.action())) {
+                        closeByUser();
+                        return true;
+                    }
+                    if (!submitted) {
+                        // 按步骤路由回包动作：开局投票 / 队伍偏好 / 名牌投票
+                        MatchActionPayload.ActionType action;
+                        if (MatchReadyPayload.STEP_START_VOTE.equals(step)) {
+                            action = MatchActionPayload.ActionType.MATCH_READY_START_VOTE;
+                        } else if (MatchReadyPayload.STEP_TEAM.equals(step)) {
+                            action = MatchActionPayload.ActionType.MATCH_READY_TEAM;
+                        } else {
+                            action = MatchActionPayload.ActionType.MATCH_READY_VOTE;
+                        }
+                        ClientPlayNetworking.send(new MatchActionPayload(action, "", 0, b.action()));
+                        submitted = true;
+                    }
                     return true;
                 }
             }
@@ -187,10 +248,20 @@ public class MatchReadyScreen extends Screen {
         // 留空
     }
 
-    // ESC/任意键吞掉（不关闭界面：流程由服务端超时推进）
+    // 已提交本步选择时 ESC 允许关闭弹窗（服务端照常推进）；其余按键吞掉（流程由服务端超时推进）
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+        if (submitted && keyCode == GLFW.GLFW_KEY_ESCAPE) {
+            closeByUser();
+            return true;
+        }
         return true;
+    }
+
+    /** 用户主动关闭弹窗（关闭按钮/ESC）：置位跨实例标记（服务端推进期间不再重开），恢复被覆盖界面。 */
+    private void closeByUser() {
+        userClosed = true;
+        close();
     }
 
     /** 流程结束（DONE）或外部要求时关闭：恢复回被覆盖的原有界面（无则退出到游戏）。 */

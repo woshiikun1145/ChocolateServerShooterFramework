@@ -84,10 +84,10 @@ public final class PopupNotice {
         float alpha = closing ? 1f - ease : ease;
 
         // 毛玻璃：先提交宿主批处理内容（保证宿主界面完整落屏），再对当前 framebuffer
-        // （世界 + 宿主界面）做模糊——不透明模糊层物理盖住全部宿主文字/控件，杜绝残留；
+        // （世界 + 宿主界面）实时捕获并模糊——不透明模糊层物理盖住全部宿主文字/控件，杜绝残留；
         // 其上再叠半透明遮罩压暗
         context.draw();
-        CssfUi.drawScreenBlur();
+        CssfUi.drawConfiguredBlur();
         context.fill(0, 0, screenW, screenH, ModernUi.withAlpha(0x80000000, alpha));
 
         // 对话框几何：围绕中心缩放（0.94→1.0）

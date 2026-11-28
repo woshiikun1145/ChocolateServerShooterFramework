@@ -4,6 +4,7 @@ import cn.woshiikun_1145.mcmod.choco.cssf.Cssf;
 import cn.woshiikun_1145.mcmod.choco.cssf.client.CssfClient;
 import cn.woshiikun_1145.mcmod.choco.cssf.client.music.MvpMusicPlayer;
 import cn.woshiikun_1145.mcmod.choco.cssf.client.ui.CssfUi;
+import cn.woshiikun_1145.mcmod.choco.cssf.client.ui.ImeFocusBridge;
 import cn.woshiikun_1145.mcmod.choco.cssf.client.ui.ModernTextField;
 import cn.woshiikun_1145.mcmod.choco.cssf.client.ui.ModernUi;
 import cn.woshiikun_1145.mcmod.choco.cssf.client.ui.UiAnimation;
@@ -107,6 +108,10 @@ public class MatchMenuScreen extends Screen {
     @SuppressWarnings("this-escape")
     private final SettingsTabPanel settingsPanel = new SettingsTabPanel(this);
 
+    /** 输入法桥接（隐藏原版输入框替身）：自绘输入框获得焦点时指向它，
+     *  让 IMBlocker 等输入法管理模组识别到"文本框已聚焦"并启用输入法（修复无法切换中英文） */
+    private ImeFocusBridge imeBridge;
+
     public MatchMenuScreen() {
         super(LangUtil.tr("cssf.gui.menu.title"));
     }
@@ -119,6 +124,8 @@ public class MatchMenuScreen extends Screen {
     @Override
     protected void init() {
         super.init();
+        // IME 桥接替身（窗口 resize 时 Screen 重调 init，一并重建）
+        imeBridge = new ImeFocusBridge(this.textRenderer);
         // 全部控件由各面板在 initWidgets 中经桥接方法创建（窗口尺寸变化时 Screen 重调 init）
         clanPanel.initWidgets();
         personalizePanel.initWidgets();
@@ -165,6 +172,8 @@ public class MatchMenuScreen extends Screen {
     /** 主渲染入口：毛玻璃 → 圆角面板 → 顶部导航 → 内容区分发 → 控件/Toast/弹窗。 */
     @Override
     public void render(DrawContext context, int mouseX, int mouseY, float delta) {
+        // IME 桥接同步：自绘输入框焦点 ↔ 原版 Screen 焦点（状态变更守卫，每帧无开销）
+        imeBridge.sync(this);
         // 关闭动画播完 → 真正退出（removed() 统一清理）
         if (closing && closeAnim.done()) {
             forceClose();
