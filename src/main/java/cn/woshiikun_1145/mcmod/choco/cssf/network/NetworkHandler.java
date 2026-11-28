@@ -868,7 +868,8 @@ public class NetworkHandler {
                     cn.woshiikun_1145.mcmod.choco.cssf.match.MatchStartFlow.getInstance()
                             .handleStartVote(player, payload.target());
             case REFUND_ITEM -> {
-                // 商店撤回：撤销本人最近一次购买（收回物品 + 返款）。校验与物品收回全部在服务端。
+                // 商店撤回：撤销本人对指定商品的最近一次购买（mapName=商品平铺索引的十进制字符串，
+                // -1 = 拆弹装备）。收回物品 + 返款；校验与物品收回全部在服务端。
                 MatchSession refundSession = MatchManager.getInstance().getPlayerSession(player.getUuid());
                 MapConfig refundMap = refundSession == null
                         ? null : ConfigManager.getInstance().getMap(refundSession.getMapName());
@@ -877,8 +878,14 @@ public class NetworkHandler {
                     player.sendMessage(LangUtil.tr("cssf.msg.network.refund_not_allowed"), false);
                     return;
                 }
+                int refundTarget;
+                try {
+                    refundTarget = Integer.parseInt(payload.mapName());
+                } catch (NumberFormatException e) {
+                    refundTarget = -2; // 非法索引：无对应记录，走"无可撤回记录"提示
+                }
                 // 无论成败都重发商店数据：余额/撤回标记以服务端为准刷新客户端
-                EconomyManager.getInstance().refundLast(player, refundSession, refundMap);
+                EconomyManager.getInstance().refundPurchase(player, refundSession, refundMap, refundTarget);
                 sendShopData(player, refundSession);
             }
             case BUY_ITEM -> {
@@ -982,13 +989,13 @@ public class NetworkHandler {
 
         boolean windowOpen = bombMap && EconomyManager.getInstance().isBuyWindowOpen(session, map);
         int money = bombMap ? session.getPlayerMoney(player.getUuid()) : 0;
-        // 购买窗口剩余秒数（商店顶部"剩余购买时间"）与本人最近一次可退款购买索引（撤回按钮显示）
+        // 购买窗口剩余秒数（商店顶部"剩余购买时间"）与本人全部可退款商品索引列表（逐格 ↺ 撤回按钮）
         int windowRemaining = bombMap ? EconomyManager.getInstance().getBuyWindowRemaining(session, map) : 0;
-        int refundIndex = bombMap && windowOpen
-                ? EconomyManager.getInstance().refundIndexOf(player.getUuid()) : -1;
+        java.util.List<Integer> refundIndices = bombMap && windowOpen
+                ? EconomyManager.getInstance().refundIndicesOf(player.getUuid()) : java.util.List.of();
         ServerPlayNetworking.send(player, ShopDataS2CPayload.create(
                 eligible, bombMap, hasDefuser, money, windowOpen, defuserPrice, ownedDefuser,
-                windowRemaining, refundIndex, columns));
+                windowRemaining, refundIndices, columns));
     }
 
     /**

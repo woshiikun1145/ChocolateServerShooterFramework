@@ -29,8 +29,9 @@ import java.util.List;
  *         死亡竞赛图 5 列全部为配置分类列（免费发放）。列内商品超过 5 行时逐列滚轮滚动。
  *         顶部信息栏：左上 $余额（绿色）、中部剩余购买时间 MM:SS（爆破图）。
  *         视觉状态：悬停/选中格子白色高亮边框；余额不足或窗口关闭的格子蒙半透明灰不可点。
- *         撤回：本人最近一次购买的格子上显示 ↺ 撤回按钮，点击发 REFUND_ITEM（服务端精确
- *         组件校验收回物品并返款）。不绘制全屏遮罩——对局信息 GUI 保持可见。
+ *         撤回：本人可退款商品的格子上显示 ↺ 撤回按钮（每种商品各可退款一次，多个商品可同时
+ *         退款），点击发 REFUND_ITEM 携带商品平铺索引（服务端精确组件校验收回物品并返款）。
+ *         不绘制全屏遮罩——对局信息 GUI 保持可见。
  * 【被谁使用】CssfClient（keyOpenShop 快捷键打开）；ClientNetworkHandler 收到商店数据包后调 refresh()。
  */
 @Environment(EnvType.CLIENT)
@@ -216,10 +217,10 @@ public class ShopScreen extends Screen {
                 MatchActionPayload.ActionType.BUY_ITEM, String.valueOf(index), 0, ""));
     }
 
-    /** 撤回最近一次购买（服务端精确组件校验收回物品并返款；校验与反馈全部在服务端）。 */
-    private void refundLast() {
+    /** 撤回指定商品的最近一次购买（mapName 携带商品平铺索引；服务端精确组件校验收回物品并返款）。 */
+    private void refundItem(int index) {
         ClientPlayNetworking.send(new MatchActionPayload(
-                MatchActionPayload.ActionType.REFUND_ITEM, "", 0, ""));
+                MatchActionPayload.ActionType.REFUND_ITEM, String.valueOf(index), 0, ""));
     }
 
     /**
@@ -264,12 +265,12 @@ public class ShopScreen extends Screen {
                     if (y + cellH < gridTop || y > gridBottom) continue;
                     if (mouseX >= x && mouseX < x + cellW && mouseY >= y && mouseY < y + cellH) {
                         Cell cell = cells.get(r);
-                        // 撤回按钮（格内左下角 ↺，仅本人最近一次可退款购买显示）
-                        if (cell.buyIndex() == cache.getRefundIndex() && cache.getRefundIndex() >= 0) {
+                        // 撤回按钮（格内左下角 ↺，可退款商品的格子显示——每种商品各退一次）
+                        if (cache.isRefundable(cell.buyIndex())) {
                             int ux = x + 3, uy = y + cellH - 14;
                             if (cache.isBuyWindowOpen()
                                     && mouseX >= ux && mouseX < ux + 14 && mouseY >= uy && mouseY < uy + 12) {
-                                refundLast();
+                                refundItem(cell.buyIndex());
                                 return true;
                             }
                         }
@@ -426,8 +427,8 @@ public class ShopScreen extends Screen {
             CssfUi.drawRoundedRect(x, y, x + cellW, y + cellH, 4, 0x56000000, 0, 0f);
         }
 
-        // 撤回按钮：本人最近一次可退款购买的格子左下角 ↺（购买窗口关闭时置灰不可点）
-        if (cell.buyIndex() == cache.getRefundIndex() && cache.getRefundIndex() >= 0) {
+        // 撤回按钮：可退款商品的格子左下角 ↺（购买窗口关闭时置灰不可点；每种商品各可退一次）
+        if (cache.isRefundable(cell.buyIndex())) {
             int ux = x + 3;
             int uy = y + cellH - 13;
             boolean refundHover = cache.isBuyWindowOpen()

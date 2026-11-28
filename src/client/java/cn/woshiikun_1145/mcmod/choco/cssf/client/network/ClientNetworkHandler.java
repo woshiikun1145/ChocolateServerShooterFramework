@@ -265,7 +265,7 @@ public class ClientNetworkHandler {
         ClientPlayNetworking.registerGlobalReceiver(ShopDataS2CPayload.ID, (payload, context) -> ClientModGuardian.exec(context, "S2C ShopData", () -> {
             ShopDataCache.getInstance().update(payload.eligible(), payload.bombMode(), payload.hasDefuser(),
                     payload.money(), payload.buyWindowOpen(), payload.defuserPrice(),
-                    payload.ownedDefuser(), payload.buyWindowRemaining(), payload.refundIndex(),
+                    payload.ownedDefuser(), payload.buyWindowRemaining(), payload.refundIndices(),
                     payload.columns());
             // 商店界面已打开时刷新其内容
             if (context.client().currentScreen instanceof ShopScreen screen) {

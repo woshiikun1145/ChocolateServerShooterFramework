@@ -40,8 +40,9 @@ public class ShopDataCache {
     private int buyWindowRemaining = 0;
     // 最近一次数据更新时间（毫秒）：剩余秒数在两次服务端推送之间按真实时间本地递减
     private long updatedMs = 0;
-    // 本人最近一次可退款购买的平铺索引（-1 = 无；客户端据此显示撤回按钮）
-    private int refundIndex = -1;
+    // 本人全部可退款商品的平铺索引列表（空 = 无；客户端据此逐格显示 ↺ 撤回按钮，
+    // 每种商品各可退款一次，多个商品可同时退款）
+    private List<Integer> refundIndices = List.of();
 
     // 单例，禁止外部实例化
     private ShopDataCache() {}
@@ -57,7 +58,7 @@ public class ShopDataCache {
     // 覆盖写入完整商店数据（购买页网格布局 + 爆破经济信息）
     public void update(boolean eligible, boolean bombMode, boolean hasDefuser,
                        int money, boolean buyWindowOpen, int defuserPrice,
-                       boolean ownedDefuser, int buyWindowRemaining, int refundIndex,
+                       boolean ownedDefuser, int buyWindowRemaining, List<Integer> refundIndices,
                        List<ShopDataS2CPayload.ColumnData> columns) {
         this.eligible = eligible;
         this.bombMode = bombMode;
@@ -67,7 +68,7 @@ public class ShopDataCache {
         this.defuserPrice = Math.max(0, defuserPrice);
         this.ownedDefuser = ownedDefuser;
         this.buyWindowRemaining = Math.max(0, buyWindowRemaining);
-        this.refundIndex = refundIndex;
+        this.refundIndices = refundIndices != null ? List.copyOf(refundIndices) : List.of();
         this.updatedMs = System.currentTimeMillis();
         this.columns = columns != null ? List.copyOf(columns) : new ArrayList<>();
     }
@@ -77,7 +78,7 @@ public class ShopDataCache {
                        int money, boolean buyWindowOpen, int defuserPrice,
                        boolean ownedDefuser, List<ShopDataS2CPayload.ColumnData> columns) {
         update(eligible, bombMode, hasDefuser, money, buyWindowOpen, defuserPrice,
-                ownedDefuser, 0, -1, columns);
+                ownedDefuser, 0, List.of(), columns);
     }
 
     // 当前玩家是否可购买
@@ -115,8 +116,11 @@ public class ShopDataCache {
         return Math.max(0, live);
     }
 
-    // 本人最近一次可退款购买的平铺索引（-1 = 无，客户端据此显示撤回按钮）
-    public int getRefundIndex() { return refundIndex; }
+    // 本人全部可退款商品的平铺索引列表（空 = 无，客户端据此逐格显示 ↺ 撤回按钮）
+    public List<Integer> getRefundIndices() { return refundIndices; }
+
+    /** 指定平铺索引的商品是否可退款（购买窗口关闭时客户端置灰不可点）。 */
+    public boolean isRefundable(int buyIndex) { return refundIndices.contains(buyIndex); }
 
     // 断线时清空缓存
     public void clear() {
@@ -129,6 +133,6 @@ public class ShopDataCache {
         defuserPrice = 0;
         ownedDefuser = false;
         buyWindowRemaining = 0;
-        refundIndex = -1;
+        refundIndices = List.of();
     }
 }

@@ -29,15 +29,17 @@ public class EconomyManager {
     private static EconomyManager instance;
 
     /**
-     * 【作用】玩家最近一次购买记录（退款数据源，key: 玩家 UUID）。
-     *         每次购买覆盖（只撤最近一次），回合结算/经济重置/开局时清空；
-     *         物品购买携带发放时的完整 ItemStack NBT 快照（退款时按物品+组件精确匹配收回），
-     *         拆弹装备购买以 defuser=true 标记（退款时移除 tag）。
+     * 【作用】玩家购买记录（退款数据源，key: 玩家 UUID → 商品平铺索引）。
+     *         按商品种类各保留一条（同一种商品重复购买只保留最新一条 → 每种商品仅可退款一次），
+     *         不同商品互不影响、可同时退款；回合结算/经济重置/开局时清空。
+     *         拆弹装备购买以 defuser=true 标记（平铺索引 -1，退款时移除 tag）；
+     *         物品购买退款时按配置物品串重新解析快照（与购买同一条解析路径，
+     *         避免发放时 NBT 序列化/退款时反序列化的脆弱往返），再按物品+组件精确匹配收回。
      */
-    private final java.util.Map<UUID, LastPurchase> lastPurchases = new java.util.HashMap<>();
+    private final java.util.Map<UUID, java.util.Map<Integer, LastPurchase>> purchases = new java.util.HashMap<>();
 
-    /** 最近一次购买记录：价格 + 平铺购买索引 + 物品 NBT 快照（拆弹装备为 null）。 */
-    private record LastPurchase(int price, int buyIndex, String itemNbtSnapshot, boolean defuser) {}
+    /** 单条购买记录：价格 + 是否拆弹装备（按商品种类去重，每种商品各可退款一次）。 */
+    private record LastPurchase(int price, boolean defuser) {}
 
     private EconomyManager() {}
 
@@ -219,8 +221,8 @@ public class EconomyManager {
             }
             session.setPlayerMoney(uuid, money - price);
             player.addCommandTag(BombInteractionManager.DEFUSE_KIT_TAG);
-            // 记录最近一次购买（退款数据源；拆弹装备无物品快照，退款走移除 tag 分支）
-            lastPurchases.put(uuid, new LastPurchase(price, -1, null, true));
+            // 记录购买（退款数据源；拆弹装备平铺索引 -1，每种商品各一条 → 各可退款一次）
+            recordPurchase(uuid, -1, new LastPurchase(price, true));
             player.sendMessage(LangUtil.tr("cssf.msg.shop.defuse_bought",
                     price, session.getPlayerMoney(uuid)), false);
             return true;
@@ -274,9 +276,9 @@ public class EconomyManager {
         }
         player.getInventory().offerOrDrop(stack);
 
-        // 记录最近一次购买：保存发放时物品的完整 NBT 快照（含组件），
-        // 退款时按物品+组件精确匹配收回（防"扔掉物品后白拿退款"）
-        lastPurchases.put(uuid, new LastPurchase(price, itemIndex, encodeStack(player, stack), false));
+        // 记录购买：退款时按配置物品串重新解析快照（与购买同一条解析路径），
+        // 再按物品+组件精确匹配收回（防"扔掉物品后白拿退款"）
+        recordPurchase(uuid, itemIndex, new LastPurchase(price, false));
 
         player.sendMessage(LangUtil.tr("cssf.msg.shop.bought",
                 price, session.getPlayerMoney(uuid)), false);
@@ -286,16 +288,19 @@ public class EconomyManager {
     // ==================== 退款 ====================
 
     /**
-     * 【作用】撤销本人最近一次购买（商店撤回按钮入口）：
-     *         校验购买窗口 → 取回最近购买记录 → 收回物品（按发放时的物品+组件快照在
-     *         主背包/副手/盔甲中精确匹配并移除一个；找不到则拒绝，防丢弃后刷钱）或
-     *         移除拆弹装备 tag → 返还金额（退款精确返还，不受余额上限封顶）→ 清除记录。
+     * 【作用】撤销本人对指定商品的最近一次购买（商店 ↺ 撤回按钮入口，按平铺商品索引）：
+     *         校验购买窗口 → 取该商品的购买记录 → 收回物品（按配置物品串重新解析快照，
+     *         在主背包/副手/盔甲中按物品+组件精确匹配并移除一个；找不到则拒绝，防丢弃后刷钱）
+     *         或移除拆弹装备 tag → 返还金额（退款精确返还，不受余额上限封顶）→ 清除该商品记录。
+     *         不同商品的记录互不影响，可分别退款；同一商品退款一次后记录清除（不可重复退）。
+     * @param itemIndex 商品平铺索引（-1 = 拆弹装备）
      * @return true = 退款成功（调用方重发商店数据刷新余额与撤回标记）
      * 【被谁使用】NetworkHandler REFUND_ITEM 分支。仅服务端。
      */
-    public boolean refundLast(ServerPlayerEntity player, MatchSession session, MapConfig map) {
+    public boolean refundPurchase(ServerPlayerEntity player, MatchSession session, MapConfig map, int itemIndex) {
         UUID uuid = player.getUuid();
-        LastPurchase purchase = lastPurchases.get(uuid);
+        java.util.Map<Integer, LastPurchase> own = purchases.get(uuid);
+        LastPurchase purchase = own == null ? null : own.get(itemIndex);
         if (purchase == null) {
             player.sendMessage(LangUtil.tr("cssf.msg.shop.no_refund_record"), false);
             return false;
@@ -309,16 +314,22 @@ public class EconomyManager {
             // 拆弹装备：tag 态收回（已使用拆弹器后 tag 仍在，同样撤回并返款）
             if (!player.getCommandTags().contains(BombInteractionManager.DEFUSE_KIT_TAG)) {
                 player.sendMessage(LangUtil.tr("cssf.msg.shop.defuse_refund_error"), false);
-                lastPurchases.remove(uuid);
+                own.remove(itemIndex);
                 return false;
             }
             player.removeCommandTag(BombInteractionManager.DEFUSE_KIT_TAG);
         } else {
-            // 物品购买：按 NBT 快照精确匹配收回一个
-            ItemStack snapshot = decodeStack(player, purchase.itemNbtSnapshot());
+            // 物品购买：按配置物品串重新解析快照（与购买时 parseAndBuild 同一条解析路径，
+            // 组件确定性一致），再按物品+组件精确匹配收回一个
+            boolean playerIsT = session.isTTeam(session.getPlayerTeam(uuid));
+            List<GlobalConfig.ShopItem> items = map.getBombFlatShopItems(playerIsT);
+            String itemNbt = itemIndex >= 0 && itemIndex < items.size()
+                    ? items.get(itemIndex).getItemId() : null;
+            ItemStack snapshot = itemNbt == null || itemNbt.isEmpty()
+                    ? null : InventoryManager.getInstance().parseAndBuild(player, itemNbt);
             if (snapshot == null || snapshot.isEmpty()) {
                 player.sendMessage(LangUtil.tr("cssf.msg.shop.refund_record_invalid"), false);
-                lastPurchases.remove(uuid);
+                own.remove(itemIndex);
                 return false;
             }
             if (!removeMatchingStack(player, snapshot)) {
@@ -327,45 +338,32 @@ public class EconomyManager {
             }
         }
 
-        // 精确返还金额（退款为扣款的回滚，不参与余额上限封顶）
+        // 精确返还金额（退款为扣款的回滚，不参与余额上限封顶），清除该商品购买记录
         session.setPlayerMoney(uuid, session.getPlayerMoney(uuid) + purchase.price());
-        lastPurchases.remove(uuid);
+        own.remove(itemIndex);
         player.sendMessage(LangUtil.tr("cssf.msg.shop.refunded",
                 purchase.price(), session.getPlayerMoney(uuid)), false);
         return true;
     }
 
-    /** 本人最近一次可退款购买的平铺索引（无可退款 = -1），随商店数据下发供客户端显示撤回按钮。 */
-    public int refundIndexOf(UUID uuid) {
-        LastPurchase purchase = lastPurchases.get(uuid);
-        return purchase == null ? -1 : purchase.buyIndex();
+    /**
+     * 本人全部可退款商品的平铺索引（含拆弹装备 -1；无可退款 = 空列表），
+     * 随商店数据下发供客户端逐格显示 ↺ 撤回按钮。
+     */
+    public List<Integer> refundIndicesOf(UUID uuid) {
+        java.util.Map<Integer, LastPurchase> own = purchases.get(uuid);
+        return own == null || own.isEmpty() ? List.of() : List.copyOf(own.keySet());
+    }
+
+    /** 记录一次购买（按商品平铺索引去重：同一种商品重复购买覆盖旧记录 → 每种商品仅可退款一次）。 */
+    private void recordPurchase(UUID uuid, int itemIndex, LastPurchase purchase) {
+        purchases.computeIfAbsent(uuid, k -> new java.util.HashMap<>()).put(itemIndex, purchase);
     }
 
     /** 清空指定对局全部玩家的购买记录（开局/经济重置/回合结算时调用）。 */
     public void clearPurchases(MatchSession session) {
         for (UUID uuid : session.getAllPlayers()) {
-            lastPurchases.remove(uuid);
-        }
-    }
-
-    // 物品快照编码（含组件的 NBT 字符串；与 InventoryManager.ItemStackAdapter 同规则）
-    private String encodeStack(ServerPlayerEntity player, ItemStack stack) {
-        try {
-            return stack.encode(player.getWorld().getRegistryManager()).toString();
-        } catch (Exception e) {
-            return "";
-        }
-    }
-
-    // 物品快照解码（空串/解析失败返回 null）
-    private ItemStack decodeStack(ServerPlayerEntity player, String nbt) {
-        if (nbt == null || nbt.isEmpty()) return null;
-        try {
-            var element = net.minecraft.nbt.NbtHelper.fromNbtProviderString(nbt);
-            if (!(element instanceof net.minecraft.nbt.NbtCompound compound)) return null;
-            return ItemStack.fromNbt(player.getWorld().getRegistryManager(), compound).orElse(null);
-        } catch (Exception e) {
-            return null;
+            purchases.remove(uuid);
         }
     }
 

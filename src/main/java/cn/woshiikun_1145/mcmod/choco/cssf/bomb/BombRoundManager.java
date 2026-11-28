@@ -104,7 +104,8 @@ public class BombRoundManager {
     // ==================== 回合开始 ====================
 
     /**
-     * 【作用】开始一个新回合：回合号/加时推进与攻防转换 → 全员复活/治疗/回默认装备（存活者保留装备）
+     * 【作用】开始一个新回合：回合号/加时推进与攻防转换（换边回合全员清空背包回默认装备）
+     *         → 全员复活/治疗/回默认装备（存活者保留装备）
      *         → 按当前阵营传送出生点 → 随机指派 C4 携带者（阶段③发物品）→ 进入冻结阶段。
      * 【被谁使用】startFirstRound / proceedAfterIntermission（服务端内部）。
      */
@@ -113,25 +114,29 @@ public class BombRoundManager {
         if (server == null) return;
 
         // ---- 回合计数与攻防转换（先推进计数，再按转换节点翻转阵营）----
+        boolean sideSwapped = false;
         session.incrementRoundNumber();
         if (session.isInOvertime()) {
             session.setOvertimeRoundInSet(session.getOvertimeRoundInSet() + 1);
             // 加时赛第 4 回合攻防转换
             if (session.getOvertimeRoundInSet() == 4) {
                 session.setTTeam(session.getOppositeTeam(session.getTTeam()));
+                sideSwapped = true;
                 broadcastBomb(session, LangUtil.trs("cssf.msg.round.side_switch"));
             }
         } else if (session.isCompetitive() && session.getRoundNumber() == 13) {
             // 常规赛第 13 回合（上半场 12 回合打完）攻防转换：阵营翻转 + 经济重置（CS 规则）
             session.setTTeam(session.getOppositeTeam(session.getTTeam()));
             EconomyManager.getInstance().resetForPhaseChange(session);
+            sideSwapped = true;
             broadcastBomb(session, LangUtil.trs("cssf.msg.round.side_switch_r13"));
         }
 
         // ---- 回合状态重置（清空死亡名单/死亡位置/C4/拆弹状态）----
         // 上一回合的死亡名单先取出来，用于"阵亡玩家回默认装备、存活者保留装备"的判定；
         // 第 1 回合全员按阵亡处理：不论休闲/竞技都清空进服背包并发放本图默认装备
-        // （进服真实背包已在 MatchManager.startMatch 存快照，整场结束恢复）
+        // （进服真实背包已在 MatchManager.startMatch 存快照，整场结束恢复）；
+        // 换边回合（常规赛第 13 回合/加时第 4 回合）同样全员按阵亡处理：清空背包 + 回默认装备
         boolean firstRound = session.getRoundNumber() == 1;
         Set<UUID> previousDead = new HashSet<>(session.getDeadThisRound());
         session.resetRoundState();
@@ -156,7 +161,8 @@ public class BombRoundManager {
             ServerPlayerEntity player = server.getPlayerManager().getPlayer(uuid);
             if (player == null) continue;
 
-            boolean wasDead = firstRound || previousDead.contains(uuid);
+            // 换边回合全员视为"阵亡"：清空背包并回本图默认装备（CS 半场规则：攻防转换后装备不保留）
+            boolean wasDead = firstRound || sideSwapped || previousDead.contains(uuid);
             if (wasDead && player.isDead()) {
                 // 服务端主动复活：走原版 onClientStatus(PERFORM_RESPAWN) 路径（同步触发
                 // AFTER_RESPAWN → handleBombRespawn）

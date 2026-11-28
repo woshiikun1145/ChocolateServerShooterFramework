@@ -480,8 +480,9 @@ public final class MatchPayloads {
             boolean ownedDefuser,
             // 购买窗口剩余秒数（爆破图：冻结剩余 + 窗口秒 / 战斗阶段窗口倒计时；窗口关闭 = 0）
             int buyWindowRemaining,
-            // 本人最近一次可退款购买的平铺索引（-1 = 无可退款；客户端据此在商品格显示撤回按钮）
-            int refundIndex,
+            // 本人全部可退款商品的平铺索引列表（含拆弹装备 -1；无可退款 = 空列表；
+            // 客户端据此在对应商品格显示 ↺ 撤回按钮——每种商品各可退款一次，多个商品可同时退款）
+            List<Integer> refundIndices,
             List<ColumnData> columns
     ) implements CustomPayload {
 
@@ -507,7 +508,11 @@ public final class MatchPayloads {
                     buf.writeVarInt(Math.max(0, payload.defuserPrice()));
                     buf.writeBoolean(payload.ownedDefuser());
                     buf.writeVarInt(Math.max(0, payload.buyWindowRemaining()));
-                    buf.writeVarInt(Math.max(-1, payload.refundIndex()));
+                    List<Integer> refunds = payload.refundIndices() == null ? List.of() : payload.refundIndices();
+                    buf.writeVarInt(refunds.size());
+                    for (int idx : refunds) {
+                        buf.writeVarInt(Math.max(-1, idx));
+                    }
                     List<ColumnData> cols = payload.columns() == null ? List.of() : payload.columns();
                     buf.writeVarInt(cols.size());
                     for (ColumnData col : cols) {
@@ -534,7 +539,11 @@ public final class MatchPayloads {
                     int defuserPrice = Math.max(0, buf.readVarInt());
                     boolean ownedDefuser = buf.readBoolean();
                     int buyWindowRemaining = Math.max(0, buf.readVarInt());
-                    int refundIndex = Math.max(-1, buf.readVarInt());
+                    int refundCount = Math.max(0, buf.readVarInt());
+                    List<Integer> refundIndices = new ArrayList<>(refundCount);
+                    for (int i = 0; i < refundCount; i++) {
+                        refundIndices.add(Math.max(-1, buf.readVarInt()));
+                    }
                     int colCount = Math.max(0, buf.readVarInt());
                     List<ColumnData> columns = new ArrayList<>(colCount);
                     for (int c = 0; c < colCount; c++) {
@@ -547,7 +556,7 @@ public final class MatchPayloads {
                         columns.add(new ColumnData(name, List.copyOf(items)));
                     }
                     return new ShopDataS2CPayload(eligible, bombMode, hasDefuser, money, buyWindowOpen,
-                            defuserPrice, ownedDefuser, buyWindowRemaining, refundIndex, List.copyOf(columns));
+                            defuserPrice, ownedDefuser, buyWindowRemaining, List.copyOf(refundIndices), List.copyOf(columns));
                 }
         );
 
@@ -595,21 +604,22 @@ public final class MatchPayloads {
                                                 int money, boolean buyWindowOpen, int defuserPrice,
                                                 boolean ownedDefuser, List<ColumnData> columns) {
             return create(eligible, bombMode, hasDefuser, money, buyWindowOpen, defuserPrice,
-                    ownedDefuser, 0, -1, columns);
+                    ownedDefuser, 0, List.of(), columns);
         }
 
         /**
-         * 【作用】完整构造（columns 为 null 时按空列表处理；buyWindowRemaining/refundIndex 为
-         *         爆破图购买窗口剩余秒数与本人最近一次可退款购买的平铺索引）。
+         * 【作用】完整构造（columns 为 null 时按空列表处理；buyWindowRemaining/refundIndices 为
+         *         爆破图购买窗口剩余秒数与本人全部可退款商品的平铺索引列表）。
          * 【被谁使用】NetworkHandler#sendShopData（服务端下发）与 REQUEST_SHOP 无对局分支（不可购空数据）。
          */
         public static ShopDataS2CPayload create(boolean eligible, boolean bombMode, boolean hasDefuser,
                                                 int money, boolean buyWindowOpen, int defuserPrice,
-                                                boolean ownedDefuser, int buyWindowRemaining, int refundIndex,
+                                                boolean ownedDefuser, int buyWindowRemaining, List<Integer> refundIndices,
                                                 List<ColumnData> columns) {
             List<ColumnData> safeCols = columns == null ? List.of() : columns;
+            List<Integer> safeRefunds = refundIndices == null ? List.of() : refundIndices;
             return new ShopDataS2CPayload(eligible, bombMode, hasDefuser, money, buyWindowOpen,
-                    defuserPrice, ownedDefuser, buyWindowRemaining, refundIndex, safeCols);
+                    defuserPrice, ownedDefuser, buyWindowRemaining, safeRefunds, safeCols);
         }
 
         @Override
