@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "id": "chocolateservershooterframework",
+  "version": "${version}",
+  "name": "Chocolate Server Shooter Framework",
+  "description": "A match mod for ChocolateServer, mc.zgwl.eu.org",
+  "authors": [],
+  "contact": {},
+  "license": "MIT",
+  "icon": "assets/chocolateservershooterframework/icon.png",
+  "environment": "*",
+  "entrypoints": {
+    "client": [
+      "cn.woshiikun_1145.mcmod.choco.cssf.client.CssfClient"
+    ],
+    "main": [
+      "cn.woshiikun_1145.mcmod.choco.cssf.Cssf"
+    ]
+  },
+  "mixins": [
+    "chocolateservershooterframework.mixins.json",
+    {
+      "config": "chocolateservershooterframework.client.mixins.json",
+      "environment": "client"
+    }
+  ],
+  "depends": {
+    "fabricloader": ">=${loader_version}",
+    "fabric-api": "*",
+    "minecraft": "${minecraft_version}"
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "vertex": "cssf:ui",
+  "fragment": "cssf:ui_blur",
+  "samplers": [],
+  "attributes": [ "Position" ],
+  "uniforms": [
+    { "name": "ProjMat", "type": "matrix4x4", "count": 16, "values": [ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 ] },
+    { "name": "ModelViewMat", "type": "matrix4x4", "count": 16, "values": [ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 ] },
+    { "name": "uScreenSize", "type": "float", "count": 2, "values": [ 1.0, 1.0 ] },
+    { "name": "uTexelSize", "type": "float", "count": 2, "values": [ 0.001, 0.001 ] },
+    { "name": "uBlurRadius", "type": "float", "count": 1, "values": [ 3.0 ] }
+  ]
+}

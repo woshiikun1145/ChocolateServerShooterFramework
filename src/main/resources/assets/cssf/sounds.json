@@ -1,0 +1,232 @@
+{
+    "otto":  {
+                 "sounds":  [
+                                {
+                                    "name":  "cssf:otto",
+                                    "stream":  false
+                                }
+                            ]
+             },
+    "wt_rwr":  {
+                   "sounds":  [
+                                  {
+                                      "name":  "cssf:wt_rwr",
+                                      "stream":  false
+                                  }
+                              ]
+               },
+    "c4_beep":  {
+                    "sounds":  [
+                                   {
+                                       "name":  "cssf:c4_beep",
+                                       "stream":  false
+                                   }
+                               ]
+                },
+    "c4_explosion":  {
+                         "sounds":  [
+                                        {
+                                            "name":  "cssf:c4_explosion",
+                                            "stream":  false
+                                        }
+                                    ]
+                     },
+    "c4_detonation":  {
+                          "sounds":  [
+                                         {
+                                             "name":  "cssf:c4_detonation",
+                                             "stream":  false
+                                         }
+                                     ]
+                      },
+    "c4_plant":  {
+                     "sounds":  [
+                                    {
+                                        "name":  "cssf:c4_plant",
+                                        "stream":  false
+                                    }
+                                ]
+                 },
+    "c4_planting":  {
+                        "sounds":  [
+                                       {
+                                           "name":  "cssf:c4_planting",
+                                           "stream":  false
+                                       }
+                                   ]
+                    },
+    "c4_defuse":  {
+                      "sounds":  [
+                                     {
+                                         "name":  "cssf:c4_defuse",
+                                         "stream":  false
+                                     }
+                                 ]
+                  },
+    "c4_defused":  {
+                       "sounds":  [
+                                      {
+                                          "name":  "cssf:c4_defused",
+                                          "stream":  false
+                                      }
+                                  ]
+                   },
+    "c4_defused_announce":  {
+                                "sounds":  [
+                                               {
+                                                   "name":  "cssf:c4_defused_announce",
+                                                   "stream":  false
+                                               }
+                                           ]
+                            },
+    "t_win":  {
+                  "sounds":  [
+                                 {
+                                     "name":  "cssf:t_win",
+                                     "stream":  false
+                                 }
+                             ]
+              },
+    "ct_win":  {
+                   "sounds":  [
+                                  {
+                                      "name":  "cssf:ct_win",
+                                      "stream":  false
+                                  }
+                              ]
+               },
+    "round_draw":  {
+                       "sounds":  [
+                                      {
+                                          "name":  "cssf:round_draw",
+                                          "stream":  false
+                                      }
+                                  ]
+                   },
+    "grenade.hit":  {
+                        "category":  "player",
+                        "sounds":  [
+                                       "cssf:common/grenade_hit"
+                                   ]
+                    },
+    "grenade.throw":  {
+                          "category":  "player",
+                          "sounds":  [
+                                         "cssf:common/grenade_throw"
+                                     ]
+                      },
+    "decoy.draw":  {
+                       "category":  "player",
+                       "sounds":  [
+                                      "cssf:decoy/decoy_draw"
+                                  ]
+                   },
+    "flashbang.draw":  {
+                           "category":  "player",
+                           "sounds":  [
+                                          "cssf:flashbang/flashbang_draw"
+                                      ]
+                       },
+    "flashbang.explode":  {
+                              "category":  "ambient",
+                              "sounds":  [
+                                             "cssf:flashbang/flashbang_explode"
+                                         ]
+                          },
+    "flashbang.explode_distant":  {
+                                      "category":  "ambient",
+                                      "sounds":  [
+                                                     "cssf:flashbang/flashbang_explode_distant"
+                                                 ]
+                                  },
+    "flashbang.explosion_ring":  {
+                                     "category":  "ambient",
+                                     "sounds":  [
+                                                    "cssf:flashbang/explosion_ring"
+                                                ]
+                                 },
+    "smokegrenade.draw":  {
+                              "category":  "player",
+                              "sounds":  [
+                                             "cssf:smokegrenade/smokegrenade_draw"
+                                         ]
+                          },
+    "smokegrenade.smoke_emmit":  {
+                                     "category":  "ambient",
+                                     "sounds":  [
+                                                    "cssf:smokegrenade/smoke_emit"
+                                                ]
+                                 },
+    "smokegrenade.smoke_explode_distant":  {
+                                               "category":  "ambient",
+                                               "sounds":  [
+                                                              "cssf:smokegrenade/smokegrenade_explode_distant"
+                                                          ]
+                                           },
+    "hegrenade.draw":  {
+                           "category":  "player",
+                           "sounds":  [
+                                          "cssf:hegrenade/hegrenade_draw"
+                                      ]
+                       },
+    "hegrenade.bounce":  {
+                             "category":  "player",
+                             "sounds":  [
+                                            "cssf:hegrenade/hegrenade_bounce"
+                                        ]
+                         },
+    "hegrenade.explode":  {
+                              "category":  "ambient",
+                              "sounds":  [
+                                             "cssf:hegrenade/hegrenade_explode"
+                                         ]
+                          },
+    "hegrenade.explode_distant":  {
+                                      "category":  "ambient",
+                                      "sounds":  [
+                                                     "cssf:hegrenade/hegrenade_explode_distant"
+                                                 ]
+                                  },
+    "incendiary.draw":  {
+                            "category":  "player",
+                            "sounds":  [
+                                           "cssf:incendiary/incendiary_draw"
+                                       ]
+                        },
+    "incendiary.throw":  {
+                             "category":  "player",
+                             "sounds":  [
+                                            "cssf:incendiary/incendiary_throw"
+                                        ]
+                         },
+    "incendiary.explode":  {
+                               "category":  "ambient",
+                               "sounds":  [
+                                              "cssf:incendiary/incendiary_explode"
+                                          ]
+                           },
+    "incendiary.explode_distant":  {
+                                       "category":  "ambient",
+                                       "sounds":  [
+                                                      "cssf:incendiary/incendiary_explode_distant"
+                                                  ]
+                                   },
+    "incendiary.explode_air":  {
+                                   "category":  "ambient",
+                                   "sounds":  [
+                                                  "cssf:incendiary/incendiary_explode_air"
+                                              ]
+                               },
+    "incendiary.bounce":  {
+                              "category":  "ambient",
+                              "sounds":  [
+                                             "cssf:incendiary/incendiary_bounce"
+                                         ]
+                          },
+    "incendiary.pop":  {
+                           "category":  "ambient",
+                           "sounds":  [
+                                          "cssf:incendiary/incendiary_pop"
+                                      ]
+                       }
+}
