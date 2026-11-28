@@ -178,8 +178,7 @@ final class ConfigScreenSupport {
      */
     private static String checkSpawnList(List<net.minecraft.util.math.BlockPos> spawns, String teamLabel) {
         if (spawns == null || spawns.isEmpty()) {
-            return teamLabel + "出生点为空（至少需要 1 个，否则玩家会被传送到世界原点；"
-                    + "保存会被服务端静默拒绝），请至少配置 1 个出生点！";
+            return teamLabel + "出生点为空！请至少配置 1 个出生点！";
         }
         for (int i = 0; i < spawns.size(); i++) {
             if (spawns.get(i) == null) {
