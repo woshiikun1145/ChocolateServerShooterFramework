@@ -590,6 +590,7 @@
     "cssf.hud.bomb_planted": "C4 已安放",
     "cssf.hud.ob.round": "回合 %s",
     "cssf.hud.ob.team_clan_header": "TEAM %s",
+    "cssf.hud.ob.card_kd": "K %s | D %s | K/D %s",
     "cssf.hud.ob.offline": "离线",
     "cssf.hud.ob.no_players": "暂无对局玩家",
     "cssf.hud.ob.more_players": "… 还有 %s 人",

@@ -183,7 +183,8 @@ public class HudOverlay implements HudRenderCallback {
         if (ObserverHudOverlay.isDebug()) {
             if (client.player == null) return;
             fadeAlpha = 1.0f;
-            ObserverHudOverlay.draw(context, client.textRenderer, client.getWindow().getScaledWidth() / 2);
+            ObserverHudOverlay.draw(context, client.textRenderer,
+                    client.getWindow().getScaledWidth() / 2, client.getWindow().getScaledHeight());
             return;
         }
         // 【作用】按是否在对局中逐帧调整透明度，实现 HUD 淡入/淡出
@@ -212,9 +213,9 @@ public class HudOverlay implements HudRenderCallback {
         TextRenderer tr = client.textRenderer;
         int centerX = client.getWindow().getScaledWidth() / 2;
 
-        // 【作用】观察者视图：切 OB 三块布局（顶部对局面板 + 左右花名册面板），不渲染常规队伍栏
+        // 【作用】观察者视图：切 OB 布局（顶部对局面板 + 左下/右下玩家卡片堆叠），不渲染常规队伍栏
         if (observing) {
-            ObserverHudOverlay.draw(context, tr, centerX);
+            ObserverHudOverlay.draw(context, tr, centerX, client.getWindow().getScaledHeight());
             return;
         }
 
