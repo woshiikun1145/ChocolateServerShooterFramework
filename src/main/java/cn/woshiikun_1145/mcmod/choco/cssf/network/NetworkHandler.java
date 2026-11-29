@@ -168,7 +168,8 @@ public class NetworkHandler {
             context.server().execute(() -> handleGrenadeThrown(payload, player));
         });
 
-        // 【作用】主手物品上报接收器：仅对局红蓝成员可写入（观察者/局外直接忽略），转主线程处理
+        // 【作用】主手物品上报接收器：仅对局红蓝成员可写入（观察者/局外直接忽略），转主线程处理；
+        //        完整物品串（含数据组件）原样入会话，解析发生在观察者渲染端（与商店解析同规则）
         ServerPlayNetworking.registerGlobalReceiver(HeldItemPayload.ID, (payload, context) -> {
             ServerPlayerEntity player = context.player();
             if (player == null) return;
@@ -176,7 +177,7 @@ public class NetworkHandler {
                 MatchSession session = MatchManager.getInstance().getPlayerSession(player.getUuid());
                 if (session == null || session.getPhase() == MatchSession.GamePhase.ENDED) return;
                 session.recordHeldItem(player.getUuid(),
-                        payload.itemId() == null ? "" : payload.itemId().trim());
+                        payload.itemString() == null ? "" : payload.itemString().trim());
             }));
         });
 

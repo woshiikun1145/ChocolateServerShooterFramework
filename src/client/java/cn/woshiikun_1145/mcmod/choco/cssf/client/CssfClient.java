@@ -219,17 +219,18 @@ public class CssfClient implements ClientModInitializer {
 
             if (client == null || client.player == null) return;
 
-            // 【作用】对局内每秒上报主手物品 id（空串 = 空手）：观察者 HUD 花名册武器列的数据源。
+            // 【作用】对局内每秒上报主手物品串（完整 /give 格式含数据组件，ItemStrings.fromStack
+            //        与商店解析同规则导出；空串 = 空手）：观察者 HUD 武器列据此完整重建物品渲染。
             //        观察者（旁观模式）与对局外玩家不上报，服务端仅接受红蓝成员的写入
             heldItemReportCounter++;
             if (heldItemReportCounter >= 20) {
                 heldItemReportCounter = 0;
-                if (HudOverlay.isInGame()
-                        && !client.player.isSpectator()) {
+                if (HudOverlay.isInGame() && !client.player.isSpectator()) {
                     var mainStack = client.player.getMainHandStack();
-                    String itemId = mainStack.isEmpty() ? ""
-                            : net.minecraft.registry.Registries.ITEM.getId(mainStack.getItem()).toString();
-                    ClientPlayNetworking.send(new HeldItemPayload(itemId));
+                    String itemString = mainStack.isEmpty() ? ""
+                            : cn.woshiikun_1145.mcmod.choco.cssf.util.ItemStrings.fromStack(
+                                    mainStack, client.world.getRegistryManager());
+                    ClientPlayNetworking.send(new HeldItemPayload(itemString));
                 }
             }
 

@@ -9,11 +9,8 @@ import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
 import net.minecraft.client.font.TextRenderer;
 import net.minecraft.client.gui.DrawContext;
-import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
-import net.minecraft.registry.Registries;
 import net.minecraft.text.Text;
-import net.minecraft.util.Identifier;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -101,8 +98,8 @@ final class ObserverHudOverlay {
     private static final int BG_T = 0xC6B8860B;
     private static final int BG_DEAD = 0xC6AAAAAA;
 
-    // 【作用】主手物品图标缓存（itemId → Item；解析失败缓存 null 避免每帧重复解析）
-    private static final Map<String, Item> ITEM_CACHE = new HashMap<>();
+    // 【作用】主手物品渲染缓存（物品串 → 解析后的 ItemStack；解析失败缓存 null 避免每帧重复解析）
+    private static final Map<String, ItemStack> ITEM_CACHE = new HashMap<>();
 
     // 工具容器，禁止实例化
     private ObserverHudOverlay() {
@@ -338,7 +335,6 @@ final class ObserverHudOverlay {
     private static void drawPlayerCard(DrawContext context, TextRenderer tr, HudOverlay.RosterEntry e,
                                        int index, int team, boolean leftSide, int y, ViewData view) {
         boolean offline = e.hp() < 0;
-        boolean alive = !offline && e.hp() > 0;
         long elapsed = offline ? -1 : deathElapsed(e.uuid());
 
         // 死亡过渡进度：fadeT=HP/武器淡出；shrinkT=宽度缩短与骷髅渐显
@@ -491,31 +487,27 @@ final class ObserverHudOverlay {
     }
 
     /**
-     * 【作用】按物品注册 id 解析渲染用物品栈（解析结果缓存；非法 id/空串返回 null 不渲染）。
+     * 【作用】按上报的完整物品串重建渲染用 ItemStack：经 ItemStrings.toStack（与商店解析同规则，
+     *         含数据组件），避免仅按注册 id 构建默认组件栈导致模组枪械渲染紫黑块。
+     *         解析结果缓存；解析失败/空串返回 null 不渲染。
      * 【被谁使用】drawPlayerCard（每帧）。仅客户端。
      */
-    private static ItemStack weaponIconStack(String itemId) {
-        Item cached = ITEM_CACHE.get(itemId);
+    private static ItemStack weaponIconStack(String itemString) {
+        ItemStack cached = ITEM_CACHE.get(itemString);
         if (cached == null) {
+            ItemStack parsed = ItemStack.EMPTY;
             try {
-                Identifier id = Identifier.of(itemId);
-                cached = Registries.ITEM.containsId(id) ? Registries.ITEM.get(id) : null;
+                var client = net.minecraft.client.MinecraftClient.getInstance();
+                if (client.world != null) {
+                    parsed = cn.woshiikun_1145.mcmod.choco.cssf.util.ItemStrings.toStack(
+                            itemString, client.world.getRegistryManager());
+                }
             } catch (Exception bad) {
-                cached = null;
+                parsed = ItemStack.EMPTY;
             }
-            ITEM_CACHE.put(itemId, cached);
+            cached = parsed.isEmpty() ? null : parsed;
+            ITEM_CACHE.put(itemString, cached);
         }
-        return cached == null ? null : new ItemStack(cached);
-    }
-
-    /** 【作用】按渲染宽度截断文本并追加省略号（当前观察者卡片为完整显示，此工具保留给后续需要处使用）。 */
-    private static String truncate(TextRenderer tr, String s, int maxWidth) {
-        if (maxWidth <= 0) return "";
-        if (tr.getWidth(Text.literal(s)) <= maxWidth) return s;
-        String t = s;
-        while (!t.isEmpty() && tr.getWidth(Text.literal(t + "…")) > maxWidth) {
-            t = t.substring(0, t.length() - 1);
-        }
-        return t + "…";
+        return cached;
     }
 }

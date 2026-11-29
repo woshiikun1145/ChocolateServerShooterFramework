@@ -28,8 +28,12 @@ public final class PopupNotice {
 
     /** 弹窗消息（null = 无弹窗） */
     private String message;
+    /** 确认回调（null = 提示模式：单"确定"按钮；非 null = 确认模式："是/否"两按钮，仅"是"触发回调） */
+    private Runnable onConfirm = null;
     /** 本帧确定按钮矩形（x, y, w, h；渲染时记录供点击命中） */
     private int[] buttonRect;
+    /** 本帧"否"按钮矩形（仅确认模式登记） */
+    private int[] cancelRect;
     /** 关闭动画进行中标志（动画播完后才真正清空消息） */
     private boolean closing = false;
     /** 打开动画（放大渐显）/ 关闭动画（缩小渐隐） */
@@ -39,8 +43,24 @@ public final class PopupNotice {
     /** 弹出弹窗（重复调用覆盖旧消息并重放打开动画）。 */
     public void show(String message) {
         this.message = message;
+        this.onConfirm = null;
         this.closing = false;
         this.buttonRect = null;
+        this.cancelRect = null;
+        this.openAnim.restart();
+    }
+
+    /**
+     * 【作用】弹出确认弹窗（现代化样式，毛玻璃遮罩杜绝下层文字穿透）：
+     *         "是"触发回调后关闭，"否"/任意按键仅关闭（不触发回调）。
+     * 【被谁使用】MatchMenuScreen（观战对局确认弹窗）。仅客户端。
+     */
+    public void showConfirm(String message, Runnable onConfirm) {
+        this.message = message;
+        this.onConfirm = onConfirm;
+        this.closing = false;
+        this.buttonRect = null;
+        this.cancelRect = null;
         this.openAnim.restart();
     }
 
@@ -62,8 +82,10 @@ public final class PopupNotice {
     /** 立即清空（不播动画；宿主界面退出清理用）。 */
     public void reset() {
         this.message = null;
+        this.onConfirm = null;
         this.closing = false;
         this.buttonRect = null;
+        this.cancelRect = null;
     }
 
     /**
@@ -113,26 +135,47 @@ public final class PopupNotice {
             ly += 12;
         }
 
-        // 确定按钮（透明度随动画缩放；关闭动画期间不登记命中矩形）
+        // 按钮：确认模式渲染"是/否"两按钮并排，提示模式渲染单个"确定"按钮
+        // （透明度随动画缩放；关闭动画期间不登记命中矩形）
         int btnW = 90;
         int btnH = 20;
-        int btnX = Math.round(bx + (bw - btnW) / 2f);
         int btnY = Math.round(by + bh - btnH - 10);
-        boolean hover = !closing && mouseX >= btnX && mouseX <= btnX + btnW && mouseY >= btnY && mouseY <= btnY + btnH;
-        int bg = hover ? ModernUi.BTN_BG_HOVER : ModernUi.BTN_BG;
-        CssfUi.drawRoundedRect(btnX, btnY, btnX + btnW, btnY + btnH, 6,
-                ModernUi.withAlpha(bg, alpha), 0, 0f);
-        context.drawCenteredTextWithShadow(tr, LangUtil.trs("cssf.client.popup_ok"), btnX + btnW / 2, btnY + (btnH - 8) / 2,
-                ModernUi.withAlpha(ModernUi.TEXT_PRIMARY, alpha));
-        // 关闭动画期间不更新命中矩形（输入仍被吞，但不可再点确定）
-        if (!closing) {
-            buttonRect = new int[]{btnX, btnY, btnW, btnH};
+        if (onConfirm != null) {
+            int yesX = Math.round(bx + bw / 2f - btnW - 5);
+            int noX = Math.round(bx + bw / 2f + 5);
+            boolean yesHover = !closing && mouseX >= yesX && mouseX <= yesX + btnW && mouseY >= btnY && mouseY <= btnY + btnH;
+            boolean noHover = !closing && mouseX >= noX && mouseX <= noX + btnW && mouseY >= btnY && mouseY <= btnY + btnH;
+            CssfUi.drawRoundedRect(yesX, btnY, yesX + btnW, btnY + btnH, 6,
+                    ModernUi.withAlpha(yesHover ? ModernUi.BTN_BG_HOVER : ModernUi.BTN_BG, alpha), 0, 0f);
+            context.drawCenteredTextWithShadow(tr, LangUtil.trs("cssf.gui.dialog.btn_yes"),
+                    yesX + btnW / 2, btnY + (btnH - 8) / 2, ModernUi.withAlpha(ModernUi.TEXT_PRIMARY, alpha));
+            CssfUi.drawRoundedRect(noX, btnY, noX + btnW, btnY + btnH, 6,
+                    ModernUi.withAlpha(noHover ? ModernUi.BTN_BG_HOVER : ModernUi.BTN_BG, alpha), 0, 0f);
+            context.drawCenteredTextWithShadow(tr, LangUtil.trs("cssf.gui.dialog.btn_no"),
+                    noX + btnW / 2, btnY + (btnH - 8) / 2, ModernUi.withAlpha(ModernUi.TEXT_PRIMARY, alpha));
+            if (!closing) {
+                buttonRect = new int[]{yesX, btnY, btnW, btnH};
+                cancelRect = new int[]{noX, btnY, btnW, btnH};
+            }
+        } else {
+            int btnX = Math.round(bx + (bw - btnW) / 2f);
+            boolean hover = !closing && mouseX >= btnX && mouseX <= btnX + btnW && mouseY >= btnY && mouseY <= btnY + btnH;
+            int bg = hover ? ModernUi.BTN_BG_HOVER : ModernUi.BTN_BG;
+            CssfUi.drawRoundedRect(btnX, btnY, btnX + btnW, btnY + btnH, 6,
+                    ModernUi.withAlpha(bg, alpha), 0, 0f);
+            context.drawCenteredTextWithShadow(tr, LangUtil.trs("cssf.client.popup_ok"), btnX + btnW / 2, btnY + (btnH - 8) / 2,
+                    ModernUi.withAlpha(ModernUi.TEXT_PRIMARY, alpha));
+            // 关闭动画期间不更新命中矩形（输入仍被吞，但不可再点确定）
+            if (!closing) {
+                buttonRect = new int[]{btnX, btnY, btnW, btnH};
+                cancelRect = null;
+            }
         }
     }
 
     /**
-     * 【作用】打开期间吞掉全部鼠标点击（防穿透到下层），仅确定按钮命中时关闭
-     *         （关闭动画期间仅吞点击不可再操作）。
+     * 【作用】打开期间吞掉全部鼠标点击（防穿透到下层）：提示模式仅"确定"命中时关闭；
+     *         确认模式"是"命中时先捕获回调再关闭并触发（close 会清空回调），"否"命中仅关闭。
      * @return true 表示点击已被弹窗消费（宿主不再向下分发）
      */
     public boolean mouseClicked(double mouseX, double mouseY) {
@@ -140,7 +183,15 @@ public final class PopupNotice {
         if (!closing && buttonRect != null) {
             int[] r = buttonRect;
             if (mouseX >= r[0] && mouseX <= r[0] + r[2] && mouseY >= r[1] && mouseY <= r[1] + r[3]) {
+                Runnable action = onConfirm;
                 close();
+                if (action != null) action.run();
+                return true;
+            }
+            int[] c = cancelRect;
+            if (c != null && mouseX >= c[0] && mouseX <= c[0] + c[2] && mouseY >= c[1] && mouseY <= c[1] + c[3]) {
+                close();
+                return true;
             }
         }
         return true;

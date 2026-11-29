@@ -742,29 +742,31 @@ public final class MatchPayloads {
     }
 
     /**
-     * 【作用】对局玩家主手物品上报包（C2S）：处于对局的客户端每 1 秒上报一次主手持有物品的注册 id
-     *         （空串 = 空手），服务端记录进会话（仅红蓝成员可写入）并随花名册 JSON 的 "w" 字段下发，
-     *         观察者 HUD 花名册面板据此渲染武器图标——观察者旁观模式下无法读取他人物品，
-     *         必须由对局客户端自行上报。
+     * 【作用】对局玩家主手物品上报包（C2S）：处于对局的客户端每 1 秒上报一次主手物品串
+     *         （完整 /give 格式含数据组件，经 ItemStrings.fromStack 导出；空串 = 空手），
+     *         服务端记录进会话（仅红蓝成员可写入）并随花名册 JSON 的 "w" 字段下发，
+     *         观察者 HUD 据此按 ItemStrings.toStack（与商店解析同规则）完整重建物品渲染——
+     *         仅按注册 id 构建默认组件栈会令 TACZ 等模组枪械渲染为紫黑块。
      * 【被谁使用】C2S（客户端→服务端）。客户端 CssfClient 每秒 tick 上报；
      *             服务端 NetworkHandler 注册接收器 → MatchSession.recordHeldItem。
      */
     public record HeldItemPayload(
-            String itemId
+            String itemString
     ) implements CustomPayload {
 
-        // 主手物品 id 线路上限（注册 id 形如 "tacz:modern_gun" 远小于 256；异常长串直接截断）
-        public static final int MAX_ITEM_ID_CHARS = 256;
+        // 物品串线路上限（与商店 ShopDataS2CPayload.ITEM_ID_MAX_CHARS 同口径 2048 字符；
+        // 含组件的模组物品串可能很长，超限截断后解析失败即视为未上报）
+        public static final int MAX_ITEM_STRING_CHARS = 2048;
 
         // 【作用】包类型标识（cssf:held_item）
         public static final Id<HeldItemPayload> ID = new Id<>(
                 Identifier.of("cssf", "held_item")
         );
 
-        // 【作用】编解码器：物品注册 id（≤256 字符，空串 = 空手）与 PacketByteBuf 互转
+        // 【作用】编解码器：完整物品串（≤2048 字符，空串 = 空手）与 PacketByteBuf 互转
         public static final PacketCodec<PacketByteBuf, HeldItemPayload> CODEC = PacketCodec.of(
-                (payload, buf) -> buf.writeString(payload.itemId(), MAX_ITEM_ID_CHARS),
-                buf -> new HeldItemPayload(buf.readString(MAX_ITEM_ID_CHARS))
+                (payload, buf) -> buf.writeString(payload.itemString(), MAX_ITEM_STRING_CHARS),
+                buf -> new HeldItemPayload(buf.readString(MAX_ITEM_STRING_CHARS))
         );
 
         @Override

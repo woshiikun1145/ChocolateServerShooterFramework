@@ -329,6 +329,9 @@ public class MatchManager implements MatchApi {
             prepareMatch(session);
         }
 
+        // 【作用】对局开始推送队列快照：队列页对应地图即时切换为"对局进行中"并出现观战入口
+        NetworkHandler.pushQueueStatusToSubscribers();
+
         Cssf.LOGGER.info("[CSSF - MatchManager] Started match on {} with {} players", mapId, session.getTotalPlayers());
         return true;
     }
@@ -805,8 +808,10 @@ public class MatchManager implements MatchApi {
             InventoryManager.getInstance().setCompetitive(uuid, false);
         }
 
-        // 【作用】观察者恢复：旁观模式退出，回原点/原游戏模式；离线观察者登记待重连补恢复
-        for (UUID uuid : session.getObservers()) {
+        // 【作用】观察者收尾：先快照（leaveSpectator 会从会话移除观察者，clear 循环必须用快照，
+        //        否则清理包永远发不出去——对局结束后观察者 HUD 残留的根因），再逐个恢复
+        Set<UUID> observersSnapshot = session.getObservers();
+        for (UUID uuid : observersSnapshot) {
             leaveSpectator(session, uuid);
         }
 
@@ -821,13 +826,16 @@ public class MatchManager implements MatchApi {
                 }
             }
             // 观察者同步清除 HUD（ob 标记随空 extraJson 复位，客户端 OB 布局淡出）
-            for (UUID uuid : session.getObservers()) {
+            for (UUID uuid : observersSnapshot) {
                 ServerPlayerEntity player = server.getPlayerManager().getPlayer(uuid);
                 if (player != null) {
                     NetworkHandler.sendHudData(player, clearPayload);
                 }
             }
         }
+
+        // 【作用】对局状态变化（进行中 → 结束）推送队列快照：队列页对局卡片即时切换为可匹配状态
+        NetworkHandler.pushQueueStatusToSubscribers();
 
         Cssf.LOGGER.info("[CSSF - MatchManager] Match {} ended", session.getSessionId());
     }
@@ -1098,6 +1106,8 @@ public class MatchManager implements MatchApi {
         NetworkHandler.sendPopup(player, LangUtil.trs("cssf.msg.match.spectate_joined"));
         // 立即推送一次观察者 HUD（sendHudData 按玩家去重，首包必然实际发出）
         broadcastHudData(session);
+        // 【作用】观战人数变化推送队列快照：队列页对局卡片的"观战 N 人"即时刷新
+        NetworkHandler.pushQueueStatusToSubscribers();
         Cssf.LOGGER.info("[CSSF - MatchManager] Player {} joined match {} as observer",
                 player.getName().getString(), session.getSessionId());
     }
