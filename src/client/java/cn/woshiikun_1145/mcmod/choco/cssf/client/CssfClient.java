@@ -14,6 +14,7 @@ import cn.woshiikun_1145.mcmod.choco.cssf.client.util.ToastManager;
 import cn.woshiikun_1145.mcmod.choco.cssf.entity.ModEntities;
 import cn.woshiikun_1145.mcmod.choco.cssf.item.ModItems;
 import cn.woshiikun_1145.mcmod.choco.cssf.network.payload.MatchPayloads.MatchActionPayload;
+import cn.woshiikun_1145.mcmod.choco.cssf.network.payload.MatchPayloads.HeldItemPayload;
 import cn.woshiikun_1145.mcmod.choco.cssf.util.LangUtil;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.api.EnvType;
@@ -44,6 +45,9 @@ public class CssfClient implements ClientModInitializer {
 
     // 打开对战菜单按键（默认分号），本类 tick 触发界面，MatchMenuScreen#init 用于显示按键提示
     public static KeyBinding keyOpenMenu;
+
+    // 【作用】主手物品上报计数器：每 20 tick（1 秒）上报一次（观察者 HUD 武器列数据源） */
+    private int heldItemReportCounter = 0;
     // 打开商城按键（默认单引号），本类 tick 触发 ShopScreen
     public static KeyBinding keyOpenShop;
     // 投票赞成按键（默认 F7），本类 tick 触发发送 VOTE_YES 动作包
@@ -214,6 +218,20 @@ public class CssfClient implements ClientModInitializer {
             }
 
             if (client == null || client.player == null) return;
+
+            // 【作用】对局内每秒上报主手物品 id（空串 = 空手）：观察者 HUD 花名册武器列的数据源。
+            //        观察者（旁观模式）与对局外玩家不上报，服务端仅接受红蓝成员的写入
+            heldItemReportCounter++;
+            if (heldItemReportCounter >= 20) {
+                heldItemReportCounter = 0;
+                if (HudOverlay.isInGame()
+                        && !client.player.isSpectator()) {
+                    var mainStack = client.player.getMainHandStack();
+                    String itemId = mainStack.isEmpty() ? ""
+                            : net.minecraft.registry.Registries.ITEM.getId(mainStack.getItem()).toString();
+                    ClientPlayNetworking.send(new HeldItemPayload(itemId));
+                }
+            }
 
             // 未握手成功时禁用全部功能
             if (!ClientHandshakeState.isHandshaked()) {

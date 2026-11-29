@@ -14,6 +14,9 @@ import cn.woshiikun_1145.mcmod.choco.cssf.client.util.ToastManager;
 import cn.woshiikun_1145.mcmod.choco.cssf.client.cache.ConfigDataCache;
 import cn.woshiikun_1145.mcmod.choco.cssf.client.ClientHandshakeState;
 import cn.woshiikun_1145.mcmod.choco.cssf.network.payload.MatchPayloads.RequestQueueStatusPayload;
+import cn.woshiikun_1145.mcmod.choco.cssf.network.payload.MatchPayloads.MatchActionPayload;
+import cn.woshiikun_1145.mcmod.choco.cssf.client.cache.QueueStatusCache;
+import cn.woshiikun_1145.mcmod.choco.cssf.config.MapConfig;
 import cn.woshiikun_1145.mcmod.choco.cssf.util.LangUtil;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
@@ -97,6 +100,9 @@ public class MatchMenuScreen extends Screen {
     private final PersonalizeTabPanel personalizePanel = new PersonalizeTabPanel(this);
     @SuppressWarnings("this-escape")
     private final QueueTabPanel queuePanel = new QueueTabPanel(this);
+
+    // 【作用】观战对局确认对话框（队列页"观战对局"按钮弹出，含对局基本信息；确认后发 JOIN_SPECTATE）
+    private final ConfirmDialog spectateDialog = new ConfirmDialog(this, this::font);
     @SuppressWarnings("this-escape")
     private final MatchTabPanel matchPanel = new MatchTabPanel(this);
     @SuppressWarnings("this-escape")
@@ -281,6 +287,11 @@ public class MatchMenuScreen extends Screen {
         if (popupNotice.isOpen()) {
             popupNotice.render(context, textRenderer, this.width, this.height, mouseX, mouseY);
         }
+
+        // 观战确认对话框：与服务端弹窗同级顶层（两者不会同时打开；各自全屏遮罩阻塞交互）
+        if (spectateDialog.isOpen()) {
+            spectateDialog.render(context, mouseX, mouseY, delta);
+        }
     }
 
     /** 顶部导航：居中排布的纯文字标签（个性化 | 队列 | 匹配 | 战队 | 对战数据 | 战绩 | 设置）。
@@ -402,6 +413,30 @@ public class MatchMenuScreen extends Screen {
         popupNotice.show(message);
     }
 
+    /**
+     * 【作用】打开"观战对局"确认对话框：展示对局基本信息（地图显示名/模式/当前比分/
+     *         对局人数/观战人数），确认后发送 JOIN_SPECTATE（target=会话 id）；
+     *         服务端再做互斥校验（不在对局/队列/死亡状态）。
+     * 【被谁使用】QueueTabPanel#mouseClicked（"观战对局"按钮命中）。仅客户端。
+     */
+    public void openSpectateConfirm(QueueStatusCache.Snapshot.MatchInfo match) {
+        // 地图显示名按 id 从配置缓存解析（与服务端/HUD 同口径，缺失回退 id）
+        String mapDisplay = match.mapId;
+        for (MapConfig cfg : ConfigDataCache.getInstance().getMaps()) {
+            if (cfg.getId().equals(match.mapId)) {
+                mapDisplay = cfg.getDisplayName() == null || cfg.getDisplayName().isEmpty()
+                        ? match.mapId : cfg.getDisplayName();
+                break;
+            }
+        }
+        String score = match.score1 + " : " + match.score2;
+        Text message = Text.literal(LangUtil.trs("cssf.gui.queue.spectate_confirm_info",
+                mapDisplay, match.mode, score, match.players, match.observers));
+        spectateDialog.show(LangUtil.tr("cssf.gui.queue.spectate_confirm"), message,
+                () -> ClientPlayNetworking.send(new MatchActionPayload(
+                        MatchActionPayload.ActionType.JOIN_SPECTATE, "", 0, match.id)));
+    }
+
     // ==================== 输入 ====================
 
     @Override
@@ -413,6 +448,10 @@ public class MatchMenuScreen extends Screen {
         // 关闭动画进行中：吞掉全部输入（防重复触发）
         if (closing) {
             return true;
+        }
+        // 观战确认对话框打开时吞掉全部按键（ESC 仅关闭对话框，不进入输入框/关闭界面）
+        if (spectateDialog.isOpen()) {
+            return spectateDialog.handleKeyPressed(keyCode, scanCode, modifiers);
         }
         // 自绘输入框按键路由（当前页持有焦点的输入框优先处理编辑键；ESC 不消费，供对话框/界面关闭）
         if (routeFieldKey(keyCode, scanCode, modifiers)) {
@@ -429,7 +468,7 @@ public class MatchMenuScreen extends Screen {
     @Override
     public boolean charTyped(char chr, int modifiers) {
         // 弹窗/动画期间吞掉字符输入
-        if (popupNotice.isOpen() || closing || !openAnim.done() || !tabAnim.done()) {
+        if (popupNotice.isOpen() || spectateDialog.isOpen() || closing || !openAnim.done() || !tabAnim.done()) {
             return true;
         }
         // 自绘输入框字符路由（含中文 IME 上屏）
@@ -460,6 +499,11 @@ public class MatchMenuScreen extends Screen {
         if (popupNotice.mouseClicked(mouseX, mouseY)) {
             return true;
         }
+        // 观战确认对话框打开时吞掉全部点击（仅是/否按钮生效）
+        if (spectateDialog.isOpen()) {
+            spectateDialog.handleMouseClicked(mouseX, mouseY, button);
+            return true;
+        }
         // 开/关动画进行中吞掉点击
         if (closing || !openAnim.done()) {
             return true;
@@ -483,6 +527,7 @@ public class MatchMenuScreen extends Screen {
         }
 
         // 各页面板点击（仅当前页处理）
+        if (selectedTab == TAB_QUEUE && queuePanel.mouseClicked(mouseX, mouseY, button)) return true;
         if (selectedTab == TAB_CLAN) {
             if (clanPanel.mouseClicked(mouseX, mouseY, button)) return true;
             if (clanPanel.handleRowClick(mouseX, mouseY, panelX + 18, panelY + NAV_HEIGHT + 8,
@@ -494,6 +539,16 @@ public class MatchMenuScreen extends Screen {
         if (selectedTab == TAB_HISTORY && historyPanel.mouseClicked(mouseX, mouseY, button)) return true;
         if (selectedTab == TAB_SETTINGS && settingsPanel.mouseClicked(mouseX, mouseY, button)) return true;
         return super.mouseClicked(mouseX, mouseY, button);
+    }
+
+    /** 观战确认对话框打开时转发鼠标释放（其是/否按钮为手动渲染，需要显式转发才触发点击回调）。 */
+    @Override
+    public boolean mouseReleased(double mouseX, double mouseY, int button) {
+        if (spectateDialog.isOpen()) {
+            spectateDialog.handleMouseReleased(mouseX, mouseY, button);
+            return true;
+        }
+        return super.mouseReleased(mouseX, mouseY, button);
     }
 
     /** 切换标签页：内容滑入动画 + 回调面板 onShow；离开页时清空其输入框；离开战队页清理对话框。 */

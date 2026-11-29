@@ -49,6 +49,10 @@ public class QueueTabPanel {
     private boolean showingCasual = false;
     private long lastFlipMs = 0;
 
+    // 【作用】"观战对局"按钮的本帧屏幕矩形与对应对局信息（drawMapRow 写入，mouseClicked 命中判定用；每帧重置）
+    private int[] spectateBtnRect = null;
+    private Snapshot.MatchInfo spectateBtnMatch = null;
+
     // 【作用】构造面板并持有宿主 Screen（借用其 textRenderer / addTextField 等桥接方法）
     public QueueTabPanel(MatchMenuScreen menu) {
         this.menu = menu;
@@ -117,6 +121,10 @@ public class QueueTabPanel {
         int inner = x + 10;
         int innerW = width - 20;
 
+        // 本帧"观战对局"按钮命中区重置（drawMapRow 内重新写入）
+        spectateBtnRect = null;
+        spectateBtnMatch = null;
+
         // 记录页面裁剪范围（供 drawGradientImage 求交）
         pageTop = y;
         pageBottom = y + height;
@@ -143,7 +151,7 @@ public class QueueTabPanel {
             Snapshot.ModeRow modeDataForHeight = currentModeData(map);
             int lines = Math.min((modeDataForHeight != null ? modeDataForHeight.players.size() : 0), MAX_PLAYERS_LINES);
             int h = Math.max(84, 40 + lines * 12 + ((modeDataForHeight != null ? modeDataForHeight.players.size() : 0) > MAX_PLAYERS_LINES ? 12 : 0));
-            drawMapRow(context, tr, map, inner, rowY, innerW, h);
+            drawMapRow(context, tr, map, inner, rowY, innerW, h, mouseX, mouseY);
             rowY += h + rowGap;
         }
         // 回写内容总高：rowY 起点是 y - scrollOffset，须加回 scrollOffset 才是真实总高；
@@ -314,7 +322,7 @@ public class QueueTabPanel {
      * 右列渐变地图图；行高按当前轮换模式的玩家数动态计算。
      */
     private void drawMapRow(DrawContext context, TextRenderer tr, Snapshot.MapRow map,
-                            int x, int y, int width, int height) {
+                            int x, int y, int width, int height, int mouseX, int mouseY) {
         drawRowFrame(context, x, y, width, height, null);
 
         MapConfig cfg = findMap(map.id);
@@ -350,8 +358,22 @@ public class QueueTabPanel {
                 context.drawText(tr, LangUtil.tr("cssf.gui.queue.map_disabled"), midX, y + height / 2 - 5, ModernUi.DANGER, true);
             }
             case "IN_MATCH" -> {
-                context.drawText(tr, LangUtil.tr("cssf.gui.queue.map_in_match"),
-                        midX, y + height / 2 - 5, ModernUi.DANGER, true);
+                // 【作用】对局进行中：有活跃对局信息卡片时渲染比分/人数 + 右侧"观战对局"按钮
+                //        （叠于地图图片底部中央）；无卡片（对局刚结束等瞬态）回退纯状态文案
+                if (map.match != null) {
+                    context.drawText(tr, LangUtil.tr("cssf.gui.queue.match_in_progress"),
+                            midX, y + height / 2 - 17, ModernUi.DANGER, true);
+                    String scoreText = "§c" + map.match.score1 + " §f: §9" + map.match.score2;
+                    context.drawText(tr, Text.literal(scoreText), midX, y + height / 2 - 3,
+                            ModernUi.TEXT_PRIMARY, true);
+                    context.drawText(tr, LangUtil.trs("cssf.gui.queue.match_counts",
+                            map.match.players, map.match.observers), midX, y + height / 2 + 10,
+                            ModernUi.TEXT_SECONDARY, true);
+                    drawSpectateButton(context, tr, map.match, imgX, imgW, y, height, mouseX, mouseY);
+                } else {
+                    context.drawText(tr, LangUtil.tr("cssf.gui.queue.map_in_match"),
+                            midX, y + height / 2 - 5, ModernUi.DANGER, true);
+                }
             }
             case "COOLDOWN" -> {
                 context.drawText(tr, LangUtil.tr("cssf.gui.queue.map_cooldown"),
@@ -395,6 +417,46 @@ public class QueueTabPanel {
 
         // 右列：地图图片 + 渐变
         drawGradientImage(context, map.id, imgX, y + 6, imgW, height - 12);
+    }
+
+    // ===== 观战对局按钮 =====
+
+    /**
+     * 【作用】绘制"观战对局"按钮：叠于右列地图图片底部中央（卡片右侧），深色底 + 主题色边框，
+     *         悬停高亮；点击后由宿主界面弹出确认对话框（openSpectateConfirm）。
+     *         本帧按钮屏幕矩形与对局信息写入 spectateBtnRect/spectateBtnMatch（mouseClicked 命中判定用）。
+     * 【被谁使用】drawMapRow 的 IN_MATCH 分支（每帧）。
+     */
+    private void drawSpectateButton(DrawContext context, TextRenderer tr, Snapshot.MatchInfo match,
+                                    int imgX, int imgW, int rowY, int rowHeight, int mouseX, int mouseY) {
+        int btnW = 76;
+        int btnH = 18;
+        int btnX = imgX + Math.max(0, (imgW - btnW) / 2);
+        int btnY = rowY + rowHeight - btnH - 8;
+        boolean hovered = mouseX >= btnX && mouseX <= btnX + btnW && mouseY >= btnY && mouseY <= btnY + btnH;
+        // 按钮底衬：悬停加深 + 主题色描边，保证在地图图片上可读
+        context.fill(btnX, btnY, btnX + btnW, btnY + btnH, hovered ? 0xF2144A8C : 0xB3121418);
+        context.drawBorder(btnX, btnY, btnW, btnH, hovered ? 0xFFFFFFFF : ModernUi.accent());
+        String label = LangUtil.trs("cssf.gui.queue.btn_spectate");
+        context.drawText(tr, label, btnX + (btnW - tr.getWidth(Text.literal(label))) / 2,
+                btnY + (btnH - 8) / 2, ModernUi.TEXT_PRIMARY, true);
+        spectateBtnRect = new int[]{btnX, btnY, btnW, btnH};
+        spectateBtnMatch = match;
+    }
+
+    /**
+     * 【作用】队列页点击处理：命中"观战对局"按钮时弹出确认对话框（含对局基本信息）。
+     * 【被谁使用】MatchMenuScreen#mouseClicked（selectedTab == TAB_QUEUE 时转发）。仅客户端。
+     */
+    public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        if (button == 0 && spectateBtnRect != null && spectateBtnMatch != null) {
+            int[] r = spectateBtnRect;
+            if (mouseX >= r[0] && mouseX <= r[0] + r[2] && mouseY >= r[1] && mouseY <= r[1] + r[3]) {
+                menu.openSpectateConfirm(spectateBtnMatch);
+                return true;
+            }
+        }
+        return false;
     }
 
     // ===== 公共绘制 =====

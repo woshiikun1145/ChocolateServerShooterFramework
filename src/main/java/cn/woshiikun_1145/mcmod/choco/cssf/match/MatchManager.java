@@ -66,6 +66,12 @@ public class MatchManager implements MatchApi {
     private final Map<UUID, String> playerSessionMap;
     // 玩家 UUID -> 进入对局前的游戏模式（结算/被踢时恢复）
     private final Map<UUID, GameMode> playerOriginalGameMode;
+    // 观察者 UUID -> 所观战的会话 ID（观察者不入 playerSessionMap，保证购买/投票/安拆包等
+    // 按 getPlayerSession 的服务端校验对观察者天然拒绝）
+    private final Map<UUID, String> observerSessionMap;
+    // 观察者断线时未完成恢复的原游戏模式（uuid → 模式；原点由 OriginManager 持久保留，
+    // 重连进服时 restorePendingSpectator 补恢复，防止滞留旁观模式）
+    private final Map<UUID, GameMode> pendingObserverRestores;
     // 地图 ID -> 上次对局结束时间戳（用于地图冷却判定）
     private final Map<String, Long> mapEndTime;
 
@@ -73,6 +79,8 @@ public class MatchManager implements MatchApi {
         this.activeSessions = new ConcurrentHashMap<>();
         this.playerSessionMap = new ConcurrentHashMap<>();
         this.playerOriginalGameMode = new ConcurrentHashMap<>();
+        this.observerSessionMap = new ConcurrentHashMap<>();
+        this.pendingObserverRestores = new ConcurrentHashMap<>();
         this.mapEndTime = new ConcurrentHashMap<>();
     }
 
@@ -797,11 +805,23 @@ public class MatchManager implements MatchApi {
             InventoryManager.getInstance().setCompetitive(uuid, false);
         }
 
+        // 【作用】观察者恢复：旁观模式退出，回原点/原游戏模式；离线观察者登记待重连补恢复
+        for (UUID uuid : session.getObservers()) {
+            leaveSpectator(session, uuid);
+        }
+
         // 发送 HUD 清除数据包（空快照与对局内快照必然不同，经 sendHudData 去重后必然实际发出）
         MinecraftServer server = Cssf.getServer();
         if (server != null) {
             HudDataPayload clearPayload = new HudDataPayload("", 0, 0, 0, false, 0, "[]", "{}");
             for (UUID uuid : session.getAllPlayers()) {
+                ServerPlayerEntity player = server.getPlayerManager().getPlayer(uuid);
+                if (player != null) {
+                    NetworkHandler.sendHudData(player, clearPayload);
+                }
+            }
+            // 观察者同步清除 HUD（ob 标记随空 extraJson 复位，客户端 OB 布局淡出）
+            for (UUID uuid : session.getObservers()) {
                 ServerPlayerEntity player = server.getPlayerManager().getPlayer(uuid);
                 if (player != null) {
                     NetworkHandler.sendHudData(player, clearPayload);
@@ -1003,6 +1023,148 @@ public class MatchManager implements MatchApi {
         }
     }
 
+    // ==================== 观察者（观战对局） ====================
+
+    /**
+     * 【作用】判断玩家当前是否正以观察者身份观战某场对局。
+     * 【被谁使用】QueueManager（入队拦截——观战中不可排队）、EventListener（断线分流）；服务端。
+     */
+    public boolean isObserving(UUID playerUuid) {
+        return observerSessionMap.containsKey(playerUuid);
+    }
+
+    /**
+     * 【作用】查询玩家正观战的会话（未观战返回 null）。
+     * 【被谁使用】本类观察者生命周期方法、QueueManager（队列状态快照对局卡片）；服务端。
+     */
+    public MatchSession getObserverSession(UUID playerUuid) {
+        String sessionId = observerSessionMap.get(playerUuid);
+        return sessionId == null ? null : activeSessions.get(sessionId);
+    }
+
+    /**
+     * 【作用】观战对局（队列页"观战对局"确认后入口，C2S JOIN_SPECTATE）：
+     *         校验（对局存在未结束、不在对局中、不在队列、未死亡）→ 跨局观战自动退出旧局 →
+     *         保存原点与原游戏模式 → 传送至地图红方出生点 → 切旁观模式 → 登记会话观察者 →
+     *         立即推送一次观察者 HUD（不等下一秒）。
+     * 【被谁使用】NetworkHandler 的 JOIN_SPECTATE 动作分发。仅服务端。
+     */
+    public void joinAsSpectator(ServerPlayerEntity player, String sessionId) {
+        UUID uuid = player.getUuid();
+        MatchSession session = sessionId.isEmpty() ? null : activeSessions.get(sessionId);
+        if (session == null || session.getPhase() == MatchSession.GamePhase.ENDED) {
+            NetworkHandler.sendPopup(player, LangUtil.trs("cssf.msg.match.spectate_not_found"));
+            return;
+        }
+        if (playerSessionMap.containsKey(uuid)) {
+            NetworkHandler.sendPopup(player, LangUtil.trs("cssf.msg.match.spectate_reject_in_match"));
+            return;
+        }
+        if (QueueManager.getInstance().isInQueue(uuid)) {
+            NetworkHandler.sendPopup(player, LangUtil.trs("cssf.msg.match.spectate_reject_in_queue"));
+            return;
+        }
+        if (player.isDead()) {
+            NetworkHandler.sendPopup(player, LangUtil.trs("cssf.msg.match.spectate_dead"));
+            return;
+        }
+        // 已在观战同一局：重复请求直接忽略（防确认弹窗连点产生重复传送）
+        if (sessionId.equals(observerSessionMap.get(uuid))) return;
+        // 跨局观战：自动退出旧局观战（恢复原点与游戏模式）再加入新局
+        String previous = observerSessionMap.get(uuid);
+        if (previous != null) {
+            MatchSession previousSession = activeSessions.get(previous);
+            if (previousSession != null) {
+                leaveSpectator(previousSession, uuid);
+            } else {
+                observerSessionMap.remove(uuid);
+            }
+        }
+
+        // 保存进入前状态（原点与原游戏模式，与对局玩家同一套恢复机制），进入旁观模式并传送至地图
+        session.addObserver(uuid);
+        observerSessionMap.put(uuid, session.getSessionId());
+        OriginManager.saveOrigin(player);
+        playerOriginalGameMode.putIfAbsent(uuid, player.interactionManager.getGameMode());
+        MapConfig config = ConfigManager.getInstance().getMap(session.getMapName());
+        MinecraftServer server = Cssf.getServer();
+        ServerWorld world = server != null && config != null
+                ? resolveMatchWorld(server, config) : player.getServerWorld();
+        BlockPos spawnPos = config != null ? config.getRandomRedSpawn() : player.getBlockPos();
+        player.teleport(world, spawnPos.getX() + 0.5, spawnPos.getY() + 1, spawnPos.getZ() + 0.5,
+                player.getYaw(), player.getPitch());
+        player.changeGameMode(GameMode.SPECTATOR);
+
+        NetworkHandler.sendPopup(player, LangUtil.trs("cssf.msg.match.spectate_joined"));
+        // 立即推送一次观察者 HUD（sendHudData 按玩家去重，首包必然实际发出）
+        broadcastHudData(session);
+        Cssf.LOGGER.info("[CSSF - MatchManager] Player {} joined match {} as observer",
+                player.getName().getString(), session.getSessionId());
+    }
+
+    /**
+     * 【作用】退出观战并恢复进入前状态：移出会话观察者集合与索引；在线时回原点/原游戏模式，
+     *         已离线时原游戏模式转入 pendingObserverRestores（原点仍由 OriginManager 保留，
+     *         重连进服时补恢复）。对局结束/跨局观战切换共用。
+     * 【被谁使用】joinAsSpectator（跨局切换）、endMatch（对局结束恢复全体观察者）；服务端。
+     */
+    private void leaveSpectator(MatchSession session, UUID uuid) {
+        session.removeObserver(uuid);
+        observerSessionMap.remove(uuid, session.getSessionId());
+        GameMode mode = playerOriginalGameMode.remove(uuid);
+        if (mode == null) mode = GameMode.SURVIVAL;
+        MinecraftServer server = Cssf.getServer();
+        ServerPlayerEntity player = server == null ? null : server.getPlayerManager().getPlayer(uuid);
+        if (player != null) {
+            try {
+                OriginManager.restoreOrigin(player);
+            } catch (Throwable t) {
+                Cssf.LOGGER.error("[CSSF - MatchManager] Failed to restore observer {} origin",
+                        uuid, t);
+            }
+            player.changeGameMode(mode);
+        } else {
+            // 已离线：旁观模式随玩家数据持久化，登记待重连补恢复，防止重连后滞留旁观模式
+            pendingObserverRestores.put(uuid, mode);
+        }
+    }
+
+    /**
+     * 【作用】观察者断线处理：移出会话观察者集合，原游戏模式转入待恢复登记（断线实体不可恢复，
+     *         重连进服时由 restorePendingSpectator 补恢复）。观察者断线不影响对局人数结算。
+     * 【被谁使用】EventListener 玩家断开连接事件。仅服务端。
+     */
+    public void onObserverDisconnect(UUID uuid) {
+        String sessionId = observerSessionMap.remove(uuid);
+        MatchSession session = sessionId == null ? null : activeSessions.get(sessionId);
+        if (session != null) {
+            session.removeObserver(uuid);
+        }
+        GameMode mode = playerOriginalGameMode.remove(uuid);
+        pendingObserverRestores.put(uuid, mode != null ? mode : GameMode.SURVIVAL);
+    }
+
+    /**
+     * 【作用】补恢复断线时的观察者状态：回原点并还原原游戏模式（玩家进服 JOIN 时调用；
+     *         无待恢复登记时为无操作）。恢复异常时重新登记，下次进服再试。
+     * 【被谁使用】EventListener 玩家加入事件。仅服务端。
+     */
+    public void restorePendingSpectator(ServerPlayerEntity player) {
+        UUID uuid = player.getUuid();
+        GameMode mode = pendingObserverRestores.remove(uuid);
+        if (mode == null) return;
+        try {
+            OriginManager.restoreOrigin(player);
+            player.changeGameMode(mode);
+            Cssf.LOGGER.info("[CSSF - MatchManager] Restored pending observer state for {}",
+                    player.getName().getString());
+        } catch (Throwable t) {
+            pendingObserverRestores.put(uuid, mode);
+            Cssf.LOGGER.error("[CSSF - MatchManager] Failed to restore pending observer state for {}",
+                    player.getName().getString(), t);
+        }
+    }
+
     // ==================== 查询方法 ====================
 
     /**
@@ -1065,7 +1227,20 @@ public class MatchManager implements MatchApi {
                 session.getPhase() != MatchSession.GamePhase.ENDED,
                 session.getPhase().ordinal(),
                 rosterJson,
-                buildHudExtraJson(session)
+                buildHudExtraJson(session, false)
+        );
+        // 【作用】观察者载荷：计分/花名册与对局玩家完全一致，仅 extraJson 携带 ob=true，
+        //         客户端据此切换 OB 三块布局（顶部对局面板 + 左右花名册）渲染
+        HudDataPayload observerPayload = new HudDataPayload(
+                session.getMapName(),
+                session.getRedKills(),
+                session.getBlueKills(),
+                session.getPhase() == MatchSession.GamePhase.PREPARING
+                        ? session.getPrepCounter() : session.getRemainingSeconds(),
+                session.getPhase() != MatchSession.GamePhase.ENDED,
+                session.getPhase().ordinal(),
+                rosterJson,
+                buildHudExtraJson(session, true)
         );
 
         for (UUID uuid : session.getAllPlayers()) {
@@ -1076,6 +1251,16 @@ public class MatchManager implements MatchApi {
                     NetworkHandler.ensureHudBadge(player, badgeId);
                 }
                 NetworkHandler.sendHudData(player, payload);
+            }
+        }
+        // 【作用】观察者推送（同徽标补发；sendHudData 按玩家去重）
+        for (UUID uuid : session.getObservers()) {
+            ServerPlayerEntity player = server.getPlayerManager().getPlayer(uuid);
+            if (player != null) {
+                for (String badgeId : rosterBadgeIds) {
+                    NetworkHandler.ensureHudBadge(player, badgeId);
+                }
+                NetworkHandler.sendHudData(player, observerPayload);
             }
         }
     }
@@ -1154,7 +1339,7 @@ public class MatchManager implements MatchApi {
                 forced.getPhase() != MatchSession.GamePhase.ENDED,
                 forced.getPhase().ordinal(),
                 rosterJson,
-                buildHudExtraJson(forced)
+                buildHudExtraJson(forced, false)
         );
 
         // 【作用】花名册引用的战队徽标分片先行下发（内容寻址去重，仅首次实际发包）
@@ -1228,6 +1413,19 @@ public class MatchManager implements MatchApi {
             o.addProperty("d", session.getPlayerDeaths(uuid));
             o.addProperty("lk", session.getLastLifeKills(uuid));
 
+            // 【作用】观察者 HUD 花名册字段（常规 HUD 忽略，观察者三块布局渲染用）：
+            // h = 当前血量（服务端实时读，向上取整；离线为 -1 客户端灰显整行，死亡为 0）
+            o.addProperty("h", online != null ? (int) Math.ceil(Math.max(0, online.getHealth())) : -1);
+            // w = 主手物品注册 id（客户端每秒上报 HeldItemPayload；未上报/空手省略字段，去重友好）
+            String held = session.getHeldItem(uuid);
+            if (held != null && !held.isEmpty()) {
+                o.addProperty("w", held);
+            }
+            // m = 匹配内货币（仅爆破图且有金钱记录时下发，死亡竞赛图无经济列）
+            if (session.isBombMode() && session.hasMoneyRecord(uuid)) {
+                o.addProperty("m", session.getPlayerMoney(uuid));
+            }
+
             // 【作用】拆弹装备持有（爆破图 CT 专属，HUD 卡片拆弹器标记）：
             // 持有状态 = 玩家 tag（cssf_defuse_kit，非物品），实时读取；无 tag 省略字段（JSON 去重友好）
             if (session.isBombMode() && !session.isTTeam(team) && online != null
@@ -1292,8 +1490,12 @@ public class MatchManager implements MatchApi {
      *         两模式均携带 nameTagsHidden（本局名牌隐藏投票结果，客户端名牌 Mixin 读取）。
      * 【被谁使用】broadcastHudData / broadcastForcedHudData（每秒构建）。仅服务端。
      */
-    private String buildHudExtraJson(MatchSession session) {
+    private String buildHudExtraJson(MatchSession session, boolean observerView) {
         JsonObject o = new JsonObject();
+        // 【作用】观察者视图标记：true 时客户端切 OB 三块布局渲染（仅观察者收到的副本携带）
+        if (observerView) {
+            o.addProperty("ob", true);
+        }
         if (session.isBombMode()) {
             o.addProperty("bombMode", true);
             o.addProperty("round", session.getRoundNumber());

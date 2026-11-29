@@ -186,6 +186,11 @@ public class QueueManager implements QueueApi {
      */
     public void joinQueue(ServerPlayerEntity player, String mapId, int preferredTeam, String mode) {
         UUID uuid = player.getUuid();
+        // 观战互斥：观战中不可排队（先退出观战再加入）
+        if (MatchManager.getInstance().isObserving(uuid)) {
+            NetworkHandler.sendToast(player, LangUtil.trs("cssf.msg.queue.observing_blocked"));
+            return;
+        }
         String queueMode = normalizeMode(mode);
 
         if (playerQueueMap.containsKey(uuid)) {
@@ -295,6 +300,11 @@ public class QueueManager implements QueueApi {
      */
     public void joinQuickQueue(ServerPlayerEntity player, String mode) {
         UUID uuid = player.getUuid();
+        // 观战互斥：观战中不可排队（先退出观战再加入）
+        if (MatchManager.getInstance().isObserving(uuid)) {
+            NetworkHandler.sendToast(player, LangUtil.trs("cssf.msg.queue.observing_blocked"));
+            return;
+        }
         // 规范化后入队与存条目，保证 QueueEntry.mode 与实际所在快速队列一致
         // （否则状态快照/战队页按原始字符串展示的模式可能与实际队列不符）
         String queueMode = normalizeMode(mode);
@@ -635,6 +645,27 @@ public class QueueManager implements QueueApi {
                 status = "AVAILABLE";
             }
             mo.addProperty("status", status);
+            // 【作用】IN_MATCH 地图附带对局信息卡片（观察者入口）：会话 id/模式/比分/人数/观战人数，
+            //         客户端"观战对局"按钮与确认弹窗数据源；比分按模式取源（爆破=回合胜场，死亡竞赛=击杀）
+            if ("IN_MATCH".equals(status)) {
+                MatchSession active = MatchManager.getInstance().getAllActiveSessions().stream()
+                        .filter(s -> s.getMapName().equals(cfg.getId())
+                                && s.getPhase() != MatchSession.GamePhase.ENDED)
+                        .findFirst().orElse(null);
+                if (active != null) {
+                    JsonObject match = new JsonObject();
+                    match.addProperty("id", active.getSessionId());
+                    match.addProperty("mapId", active.getMapName());
+                    match.addProperty("mode", active.isCompetitive()
+                            ? modeDisplayName(MODE_COMPETITIVE) : modeDisplayName(MODE_CASUAL));
+                    match.addProperty("score1", active.isBombMode() ? active.getTeam1RoundWins() : active.getRedKills());
+                    match.addProperty("score2", active.isBombMode() ? active.getTeam2RoundWins() : active.getBlueKills());
+                    match.addProperty("bombMode", active.isBombMode());
+                    match.addProperty("players", active.getTotalPlayers());
+                    match.addProperty("observers", active.getObservers().size());
+                    mo.add("match", match);
+                }
+            }
             JsonArray modes = new JsonArray();
             for (String mode : MODES) {
                 JsonObject modeJson = new JsonObject();

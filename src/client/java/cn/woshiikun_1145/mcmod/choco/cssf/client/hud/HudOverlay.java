@@ -48,31 +48,31 @@ public class HudOverlay implements HudRenderCallback {
 
     // ==================== 服务端推送数据 ====================
     // 地图显示名；空串表示未在对局
-    private static volatile String mapName = "";
+    static volatile String mapName = "";
     // 红队击杀数
-    private static volatile int redKills = 0;
+    static volatile int redKills = 0;
     // 蓝队击杀数
-    private static volatile int blueKills = 0;
+    static volatile int blueKills = 0;
     // 倒计时秒数（准备阶段=准备倒计时，战斗阶段=对局剩余秒数；0 表示无计时）
-    private static volatile int remainingSeconds = 0;
+    static volatile int remainingSeconds = 0;
     // 当前是否处于对局中
-    private static volatile boolean inGame = false;
+    static volatile boolean inGame = false;
     // 对局阶段（MatchSession.GamePhase.ordinal()：1=准备 2=战斗）
-    private static volatile int phase = 0;
+    static volatile int phase = 0;
     // 本局花名册（解析自 hud_data.rosterJson，按服务端顺序：红队在前蓝队在后）
-    private static volatile List<RosterEntry> roster = List.of();
+    static volatile List<RosterEntry> roster = List.of();
 
     // ==================== 爆破回合状态（解析自 hud_data.extraJson，死亡竞赛对局全为默认） ====================
     // 是否爆破对局
-    private static volatile boolean bombMode = false;
+    static volatile boolean bombMode = false;
     // 队伍回合胜场（1=红队 2=蓝队，跟随队伍不随攻防转换）
-    private static volatile int wins1 = 0;
-    private static volatile int wins2 = 0;
+    static volatile int wins1 = 0;
+    static volatile int wins2 = 0;
     // 当前充当 T（进攻方）的队伍编号（1/2），另一队为 CT
-    private static volatile int tTeam = 1;
+    static volatile int tTeam = 1;
     // C4 已安放 / 爆炸倒计时秒数（安放位置不下发，CT 需自行寻找）
-    private static volatile boolean bombPlanted = false;
-    private static volatile int bombTimerSeconds = 0;
+    static volatile boolean bombPlanted = false;
+    static volatile int bombTimerSeconds = 0;
     // 购买窗口开启（冻结时间 + 开局后 N 秒，服务端 EconomyManager 判定）
     private static volatile boolean buyWindowOpen = false;
     // 整队离线等待重连（挂起对局推进中的提示）
@@ -81,6 +81,10 @@ public class HudOverlay implements HudRenderCallback {
     private static volatile boolean defuseInProgress = false;
     // 本局是否对全体玩家隐藏名牌（对局开始全员投票结果，解析自 hud_data.extraJson 的 nameTagsHidden）
     private static volatile boolean nameTagsHidden = false;
+    // 观察者视图标记（解析自 hud_data.extraJson 的 ob；true=本客户端是观察者，切换 OB 三块布局渲染）
+    private static volatile boolean observing = false;
+    // 爆破对局当前回合数（解析自 extraJson 的 round；观察者 HUD 顶部面板显示用）
+    static volatile int roundNumber = 0;
 
     // ==================== 胜利横幅 / MVP 音乐横幅（顶部 HUD 下方，CS2 风格） ====================
     // 胜利横幅：归属队伍(1/2, 0=无)/标题/副标题/截止时间戳（解析自 hud_data.extraJson）
@@ -99,22 +103,27 @@ public class HudOverlay implements HudRenderCallback {
     private static volatile boolean debugMvpBanner = false;
     private static volatile boolean debugVictoryBanner = false;
 
-    /** 【作用】切换非对局横幅调试显示（/cssf debug hud_test <mvp_banner|victory_banner> <t|f>）。仅客户端。 */
+    /** 【作用】切换非对局横幅调试显示（/cssf debug hud_test <mvp_banner|victory_banner|spectate_ui> <t|f>）。仅客户端。 */
     public static void setDebugBanner(String target, boolean enable) {
         switch (target) {
             case "mvp_banner" -> debugMvpBanner = enable;
             case "victory_banner" -> debugVictoryBanner = enable;
+            // OB 三块布局调试预览（本地模拟数据，含死亡过渡与战队面板头演示）
+            case "spectate_ui" -> cn.woshiikun_1145.mcmod.choco.cssf.client.hud.ObserverHudOverlay.setDebug(enable);
         }
     }
 
     /**
      * 花名册单个玩家条目（解析自服务端 rosterJson）：
      * uuid/名字/队伍(1红2蓝)/本局击杀/本局死亡/上一条命击杀/战队缩写/战队全名/徽标引用/头像绑定/
-     * 拆弹装备持有（爆破图 CT 专属，true=卡片显示拆弹器标记）。
+     * 拆弹装备持有（爆破图 CT 专属，true=卡片显示拆弹器标记）/
+     * hp（服务端实时下发的血量，观察者 HUD 用；-1=离线，0=阵亡）/
+     * money（匹配内货币，仅爆破图；-1=无经济列）/ weapon（最近上报的主手物品 id，空串=空手/未上报）。
      */
-    private record RosterEntry(UUID uuid, String name, int team, int kills, int deaths,
-                               int lastLifeKills, String clanAbbr, String clanName, String badge,
-                               String avatarType, String avatarId, boolean defuseKit) {}
+    record RosterEntry(UUID uuid, String name, int team, int kills, int deaths,
+                       int lastLifeKills, String clanAbbr, String clanName, String badge,
+                       String avatarType, String avatarId, boolean defuseKit,
+                       int hp, int money, String weapon) {}
 
     // ==================== 布局常量（GUI 缩放坐标） ====================
     // 名字条高度
@@ -130,8 +139,8 @@ public class HudOverlay implements HudRenderCallback {
     private static final int SCOREBOARD_H = 52;
     // 卡片间距
     private static final int GAP = 3;
-    // 中央计分板宽度
-    private static final int CENTER_W = 76;
+    // 中央计分板宽度（观察者 HUD 顶部面板布局也引用）
+    static final int CENTER_W = 76;
     // 卡片顶部起点（贴屏幕顶）
     private static final int TOP_Y = 2;
     // 卡片列与计分板的最小间距
@@ -143,8 +152,8 @@ public class HudOverlay implements HudRenderCallback {
     private static final int SELF_FRAME = 0xFFFFD700;
 
     // 动画相关
-    // HUD 整体透明度系数（0~1），进出对局时逐帧增减实现淡入淡出
-    private static float fadeAlpha = 1.0f;
+    // HUD 整体透明度系数（0~1），进出对局时逐帧增减实现淡入淡出（观察者 HUD 共用）
+    static float fadeAlpha = 1.0f;
 
     // 单例，禁止外部实例化
     private HudOverlay() {}
@@ -168,6 +177,15 @@ public class HudOverlay implements HudRenderCallback {
         if (!ClientHandshakeState.isHandshaked()) return;
 
         MinecraftClient client = MinecraftClient.getInstance();
+
+        // 【作用】OB 调试预览（/cssf debug hud_test spectate_ui t）：本地模拟数据渲染观察者三块布局，
+        //        不读真实对局快照、不影响常规 HUD；无对局也可预览死亡过渡与战队面板头
+        if (ObserverHudOverlay.isDebug()) {
+            if (client.player == null) return;
+            fadeAlpha = 1.0f;
+            ObserverHudOverlay.draw(context, client.textRenderer, client.getWindow().getScaledWidth() / 2);
+            return;
+        }
         // 【作用】按是否在对局中逐帧调整透明度，实现 HUD 淡入/淡出
         if (client.player == null || !inGame) {
             // 【作用】非对局横幅调试（/cssf debug hud_test t）：不淡出，仅绘制测试横幅（不画计分板/卡片）
@@ -193,6 +211,12 @@ public class HudOverlay implements HudRenderCallback {
         if (client.world == null) return;
         TextRenderer tr = client.textRenderer;
         int centerX = client.getWindow().getScaledWidth() / 2;
+
+        // 【作用】观察者视图：切 OB 三块布局（顶部对局面板 + 左右花名册面板），不渲染常规队伍栏
+        if (observing) {
+            ObserverHudOverlay.draw(context, tr, centerX);
+            return;
+        }
 
         // 左列固定蓝队（队伍2）、右列固定红队（队伍1），不随自己所在队伍互换
         List<RosterEntry> leftBlue = new ArrayList<>();
@@ -596,9 +620,9 @@ public class HudOverlay implements HudRenderCallback {
         drawScaledText(context, tr, text, (float) (x + maxW / 2.0), y, (float) scale, 0xFFFFFF, true);
     }
 
-    /** 【作用】按缩放绘制带 § 格式码的文本；centerX=true 时按渲染后宽度水平居中。仅 HUD 内部使用。 */
-    private static void drawScaledText(DrawContext context, TextRenderer tr, String text,
-                                       float x, float y, float scale, int color, boolean centerX) {
+    /** 【作用】按缩放绘制带 § 格式码的文本；centerX=true 时按渲染后宽度水平居中。HUD 内部与观察者 HUD 使用。 */
+    static void drawScaledText(DrawContext context, TextRenderer tr, String text,
+                               float x, float y, float scale, int color, boolean centerX) {
         var matrices = context.getMatrices();
         matrices.push();
         if (centerX) {
@@ -632,13 +656,13 @@ public class HudOverlay implements HudRenderCallback {
     }
 
     /** 【作用】将颜色的 alpha 通道按 fadeAlpha 缩放，使背景/边框/文字同步淡入淡出。 */
-    private static int applyFade(int argb) {
+    static int applyFade(int argb) {
         int a = (int) (((argb >>> 24) & 0xFF) * fadeAlpha);
         return (argb & 0xFFFFFF) | (a << 24);
     }
 
     // 将秒数格式化为 "分:秒"（两位补零）
-    private static String formatTime(int seconds) {
+    static String formatTime(int seconds) {
         int minutes = seconds / 60;
         int secs = seconds % 60;
         return String.format("%02d:%02d", minutes, secs);
@@ -738,6 +762,9 @@ public class HudOverlay implements HudRenderCallback {
             bannerText = optString(o, "bannerText");
             bannerSub = optString(o, "bannerSub");
             bannerUntil = optLong(o, "bannerUntil");
+            // 【作用】观察者视图标记（服务端仅为观察者的 HUD 副本携带 ob=true；常规快照缺省复位 false）。
+            //        须在 !bombMode 提前返回之前解析，否则死亡竞赛对局的观察者永远收不到标记
+            observing = o.has("ob") && o.get("ob").isJsonPrimitive() && o.get("ob").getAsBoolean();
             if (!bombMode) {
                 buyWindowOpen = false;
                 waitingReconnect = false;
@@ -746,6 +773,7 @@ public class HudOverlay implements HudRenderCallback {
             }
             wins1 = optInt(o, "wins1");
             wins2 = optInt(o, "wins2");
+            roundNumber = optInt(o, "round");
             tTeam = optInt(o, "tTeam") == 2 ? 2 : 1;
             bombPlanted = o.has("planted") && o.get("planted").isJsonPrimitive() && o.get("planted").getAsBoolean();
             bombTimerSeconds = optInt(o, "bombTimer");
@@ -790,7 +818,11 @@ public class HudOverlay implements HudRenderCallback {
                     optString(o, "b"),
                     optString(o, "at"),
                     optString(o, "ai"),
-                    o.has("kit") && o.get("kit").isJsonPrimitive() && o.get("kit").getAsBoolean()
+                    o.has("kit") && o.get("kit").isJsonPrimitive() && o.get("kit").getAsBoolean(),
+                    // 观察者 HUD 扩展字段：h=血量（-1 离线）/m=金额（缺省 -1 无经济列）/w=主手物品 id
+                    o.has("h") ? optInt(o, "h") : -1,
+                    o.has("m") ? optInt(o, "m") : -1,
+                    optString(o, "w")
             ));
             }
         } catch (Exception e) {
@@ -851,6 +883,8 @@ public class HudOverlay implements HudRenderCallback {
         bannerSub = "";
         bannerUntil = 0;
         clearMvpHint();
+        observing = false;
+        roundNumber = 0;
         fadeAlpha = 0;
     }
 
@@ -873,6 +907,14 @@ public class HudOverlay implements HudRenderCallback {
     // 是否处于对局中（当前无调用方，预留查询接口）
     public static boolean isInGame() {
         return inGame;
+    }
+
+    /**
+     * 【作用】当前客户端是否为观察者视图（服务端 HUD extraJson 的 ob 标记）。
+     * 【被谁使用】ObserverHudOverlay 渲染分支、CssfClient 主手物品上报（观察者不上报）。仅客户端。
+     */
+    public static boolean isObserving() {
+        return observing;
     }
 
     /**

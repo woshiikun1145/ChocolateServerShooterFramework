@@ -109,6 +109,27 @@ public class QueueStatusCache {
             public String status = "AVAILABLE";
             /** 按模式独立的队列数据（"竞技模式" / "休闲模式"，与服务端 modeDisplayName 一致），客户端每 3 秒轮换展示 */
             public List<ModeRow> modes = List.of();
+            /** 进行中的对局信息（仅 status=IN_MATCH 且服务端存在活跃会话时非 null）："观战对局"按钮与确认弹窗数据源 */
+            public MatchInfo match = null;
+        }
+
+        /** 进行中对局信息卡片（观察者入口；解析自服务端 queue_status 的 maps[].match 对象） */
+        public static class MatchInfo {
+            // 对局会话 id（JOIN_SPECTATE 的 target）
+            public String id = "";
+            // 地图 id（客户端查配置显示名/背景图用）
+            public String mapId = "";
+            // 模式名（"竞技模式"/"休闲模式"）
+            public String mode = "";
+            // 当前比分（爆破=回合胜场，死亡竞赛=击杀数；score1=红队）
+            public int score1 = 0;
+            public int score2 = 0;
+            // 是否爆破对局（比分语义区分用）
+            public boolean bombMode = false;
+            // 对局人数（红蓝两队之和，不含观察者）
+            public int players = 0;
+            // 当前观战人数
+            public int observers = 0;
         }
 
         /** 单个模式下的队列数据 */

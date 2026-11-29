@@ -184,6 +184,12 @@ public class ModCommands {
                         .then(CommandManager.argument("enabled", StringArgumentType.word())
                                 .suggests(ModCommands::suggestDebugToggle)
                                 .executes(guard("debug.hud_test.match_info_hud", ModCommands::debugMatchInfoHud))))
+                // 【作用】spectate_ui：观察者 OB HUD 调试预览（本地模拟数据：顶部对局面板 + 左右花名册，
+                //        含死亡 0.5 秒过渡演示与战队/阵营面板头判定演示，不影响真实对局 HUD）
+                .then(CommandManager.literal("spectate_ui")
+                        .then(CommandManager.argument("enabled", StringArgumentType.word())
+                                .suggests(ModCommands::suggestDebugToggle)
+                                .executes(guard("debug.hud_test.spectate_ui", ctx -> debugHudTest(ctx, "spectate_ui")))))
                 // match_succeeded：模拟匹配成功后的界面（跳过开局投票，从队伍偏好到名牌投票到加入对局播报）
                 .then(CommandManager.literal("match_succeeded")
                         .executes(guard("debug.hud_test.match_succeeded", ModCommands::debugMatchSucceeded)))

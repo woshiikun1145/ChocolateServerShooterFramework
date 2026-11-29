@@ -158,12 +158,26 @@ public class NetworkHandler {
         PayloadTypeRegistry.playC2S().register(SetMvpMusicPayload.ID, SetMvpMusicPayload.CODEC);
         // 【作用】手雷投掷请求 C2S（移植 CounterStrikeGrenades）：客户端 ThrowActionHandler 发起
         PayloadTypeRegistry.playC2S().register(GrenadeThrownPayload.ID, GrenadeThrownPayload.CODEC);
+        // 【作用】对局玩家主手物品上报 C2S（观察者 HUD 武器列数据源）：对局内客户端每秒上报
+        PayloadTypeRegistry.playC2S().register(HeldItemPayload.ID, HeldItemPayload.CODEC);
 
         // 【作用】手雷投掷接收器：校验手持物品类型与冷却后生成对应手雷实体并扣减数量（原版反作弊：不扣不减）
         ServerPlayNetworking.registerGlobalReceiver(GrenadeThrownPayload.ID, (payload, context) -> {
             ServerPlayerEntity player = context.player();
             if (player == null) return;
             context.server().execute(() -> handleGrenadeThrown(payload, player));
+        });
+
+        // 【作用】主手物品上报接收器：仅对局红蓝成员可写入（观察者/局外直接忽略），转主线程处理
+        ServerPlayNetworking.registerGlobalReceiver(HeldItemPayload.ID, (payload, context) -> {
+            ServerPlayerEntity player = context.player();
+            if (player == null) return;
+            context.server().execute(() -> ModGuardian.run("处理主手物品上报(C2S)", () -> {
+                MatchSession session = MatchManager.getInstance().getPlayerSession(player.getUuid());
+                if (session == null || session.getPhase() == MatchSession.GamePhase.ENDED) return;
+                session.recordHeldItem(player.getUuid(),
+                        payload.itemId() == null ? "" : payload.itemId().trim());
+            }));
         });
 
         // ===== C2S 接收器（服务端处理客户端请求） =====
@@ -933,6 +947,10 @@ public class NetworkHandler {
             }
             case PLANT_BOMB -> BombInteractionManager.getInstance().setPlanting(player, "start".equals(payload.target()));
             case DEFUSE_BOMB -> BombInteractionManager.getInstance().setDefusing(player, "start".equals(payload.target()));
+            case JOIN_SPECTATE ->
+                    // 观战对局：作为观察者加入进行中对局（target=对局 sessionId；互斥校验在 MatchManager 内）
+                    cn.woshiikun_1145.mcmod.choco.cssf.match.MatchManager.getInstance()
+                            .joinAsSpectator(player, payload.target() == null ? "" : payload.target().trim());
             case SELECT_TEAM -> {
                 int team = payload.team();
                 if (team == 1 || team == 2) {

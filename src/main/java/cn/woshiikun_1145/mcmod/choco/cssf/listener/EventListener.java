@@ -63,6 +63,14 @@ public class EventListener {
                 Cssf.LOGGER.error("[CSSF - EventListener] Failed to send player profile to {}", player.getName(), e);
             }
 
+            // 【作用】观战断线重连：上次断线时正在观战，补恢复进入观战前的原点与游戏模式
+            //        （旁观模式随玩家数据持久化，不做此恢复会滞留旁观模式）
+            try {
+                MatchManager.getInstance().restorePendingSpectator(player);
+            } catch (Exception e) {
+                Cssf.LOGGER.error("[CSSF - EventListener] Failed to restore pending observer for {}", player.getName(), e);
+            }
+
             // 【作用】爆破对局内重连：3 分钟宽限自动归队（回合已开打按死亡旁观、冻结期直接回归），
             //        不走下方通用背包恢复（断线前的背包随玩家数据持久化，无需快照恢复）
             try {
@@ -140,6 +148,13 @@ public class EventListener {
                     UUID uuid = player.getUuid();
 
                     Cssf.LOGGER.debug("[CSSF - EventListener] Player disconnected: {}", player.getName());
+
+                    // 【作用】观察者断线：移出会话观察者集合并登记待恢复状态（重连补恢复），
+                    //        不影响对局人数结算（观察者本就不在对局名单内）
+                    if (MatchManager.getInstance().isObserving(uuid)) {
+                        MatchManager.getInstance().onObserverDisconnect(uuid);
+                        return;
+                    }
 
                     MatchSession session = MatchManager.getInstance().getPlayerSession(uuid);
                     if (session != null && session.getPhase() != MatchSession.GamePhase.ENDED) {

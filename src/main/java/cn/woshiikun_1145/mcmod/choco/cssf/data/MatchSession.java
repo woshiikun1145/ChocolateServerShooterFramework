@@ -51,6 +51,10 @@ public class MatchSession {
     private final java.util.Map<UUID, Integer> lastLifeKills;
     // 玩家名缓存（uuid → 最近一次在线时的名字；离线玩家仍可显示卡片名）
     private final java.util.Map<UUID, String> playerNames;
+    // 观察者集合（经队列页"观战对局"加入的旁观玩家；不参与红蓝两队、不参与对局操作）
+    private final Set<UUID> observers;
+    // 各对局玩家最近一次上报的主手物品 id（客户端每秒上报 C2S HeldItemPayload；观察者 HUD 武器列渲染用）
+    private final java.util.Map<UUID, String> heldItems;
     // 各玩家本回合击杀数（仅爆破模式累计；回合开始时清空，MVP 判定读取）
     private final java.util.Map<UUID, Integer> roundKills;
     // 各玩家本回合造成伤害总量（仅爆破模式累计；回合开始时清空，MVP 判定读取）
@@ -163,6 +167,8 @@ public class MatchSession {
         this.lifeKills = new java.util.HashMap<>();
         this.lastLifeKills = new java.util.HashMap<>();
         this.playerNames = new java.util.HashMap<>();
+        this.observers = new HashSet<>();
+        this.heldItems = new java.util.HashMap<>();
         this.roundKills = new java.util.HashMap<>();
         this.roundDamage = new java.util.HashMap<>();
         this.overtimeCount = 0;
@@ -326,6 +332,44 @@ public class MatchSession {
     /** 【作用】对局已进行的毫秒数（距创建时刻）。 */
     public long getElapsedMillis() {
         return System.currentTimeMillis() - startTime;
+    }
+
+    // ==================== 观察者与主手物品上报（观察者队伍） ====================
+
+    /** 【作用】观察者集合副本（修改不影响原集合；HUD 推送/结算恢复遍历用）。 */
+    public Set<UUID> getObservers() {
+        return new HashSet<>(observers);
+    }
+
+    /** 【作用】玩家是否为本局观察者。 */
+    public boolean isObserver(UUID playerUuid) {
+        return observers.contains(playerUuid);
+    }
+
+    /** 【作用】登记观察者（MatchManager 已完成互斥校验与状态保存后调用）。 */
+    public void addObserver(UUID playerUuid) {
+        observers.add(playerUuid);
+    }
+
+    /** 【作用】移除观察者（离开观战/断线/对局结束时调用）。 */
+    public void removeObserver(UUID playerUuid) {
+        observers.remove(playerUuid);
+        heldItems.remove(playerUuid);
+    }
+
+    /**
+     * 【作用】记录对局玩家最近一次上报的主手物品 id（客户端每秒上报；空串 = 空手）。
+     *         仅对局红蓝成员可写入（NetworkHandler 校验），观察者无条目。
+     * 【被谁使用】NetworkHandler 的 HeldItemPayload 接收器。仅服务端。
+     */
+    public void recordHeldItem(UUID playerUuid, String itemId) {
+        if (itemId == null || isObserver(playerUuid)) return;
+        heldItems.put(playerUuid, itemId);
+    }
+
+    /** 【作用】读取玩家最近上报的主手物品 id（未上报/离线返回 null，花名册省略该字段）。 */
+    public String getHeldItem(UUID playerUuid) {
+        return heldItems.get(playerUuid);
     }
 
     // ==================== 爆破回合状态访问器（BombRoundManager 读写） ====================
