@@ -411,8 +411,9 @@ public class SettingsTabPanel {
     }
 
     /**
-     * 【作用】CS2 行式下拉行绘制助手：左标签（kvLabel）+ 右侧值文字（无边框，
-     *         悬停/展开时浅色底）+ 箭头，行底画横线分隔；命中矩形记录到 lastDropdownRect。
+     * 【作用】CS2 行式下拉行绘制助手：左标签（行左缘左对齐绘制，宽度自适应不截断——
+     *         不使用 kvLabel 的值列右对齐锚点，避免标签位置被硬编码锚点截断）+ 右侧值文字
+     *         （无边框，悬停/展开时浅色底）+ 箭头，行底画横线分隔；命中矩形记录到 lastDropdownRect。
      * 【被谁使用】drawDisplay（模糊模式/界面模式两行共用）。仅客户端。
      * 参数：context 绘制上下文；tr 字体；x/width 内容区几何；rowY 行顶；mouseX/mouseY 鼠标；
      *       label 左标签；valueText 值文字（含箭头前缀）；open 该行下拉是否展开
@@ -422,7 +423,8 @@ public class SettingsTabPanel {
 
     private int drawDropdownRow(DrawContext context, TextRenderer tr, int x, int width, int rowY,
                                 int mouseX, int mouseY, String label, String valueText, boolean open) {
-        ModernUi.kvLabel(context, tr, label, x + 14, rowY + 6, 1f);
+        // 左标签：行左缘左对齐（CS2 图3 风格），文字完整显示
+        context.drawText(tr, label, x + 14, rowY + 6, ModernUi.TEXT_SECONDARY, true);
         int valueW = tr.getWidth(valueText);
         int valueX = x + width - 14 - valueW;
         boolean hover = !open && ModernUi.inRect(mouseX, mouseY, valueX - 6, rowY, valueW + 14, CS_ROW_H);
@@ -592,8 +594,9 @@ public class SettingsTabPanel {
         } else {
             int[] r = blurDropdownRect;
             if (r != null && ModernUi.inRect(mouseX, mouseY, r[0], r[1], r[2], r[3])) {
-                // 收起状态下点按钮：展开选项列表
+                // 收起状态下点按钮：展开选项列表（互斥：同屏一次只能展开一个下拉面板，类似战绩页排序下拉）
                 blurDropdownOpen = true;
+                uiModeDropdownOpen = false;
                 return true;
             }
         }
@@ -617,8 +620,9 @@ public class SettingsTabPanel {
         } else {
             int[] r = uiModeDropdownRect;
             if (r != null && ModernUi.inRect(mouseX, mouseY, r[0], r[1], r[2], r[3])) {
-                // 收起状态下点按钮：展开选项列表
+                // 收起状态下点按钮：展开选项列表（互斥：同屏一次只能展开一个下拉面板）
                 uiModeDropdownOpen = true;
+                blurDropdownOpen = false;
                 return true;
             }
         }
