@@ -903,7 +903,6 @@
     "cssf.msg.vote.overtime_pass": "§a加时赛投票通过！加时30秒！",
     "cssf.msg.vote.overtime2_hud_title": "是否继续下一场加时赛？",
     "cssf.msg.vote.overtime2_msg": "§6=== 加时赛 3:3 ===\n§e是否继续下一场加时赛？\n§a需要 %s 票同意 (过半)\n§7按 §aF7 §7同意  |  按 §cF8 §7反对  |  剩余 30 秒",
-    "cssf.msg.vote.progress": "§7投票进度: §a%1$s §7同意  |  §c%2$s §7反对  |  需要 §a%3$s §7票同意",
     "cssf.msg.vote.target_not_in_match": "§c该玩家不在任何对局中！",
     "cssf.msg.vote.target_offline": "§e目标玩家已离线，投票取消",
     "cssf.msg.vote.team_wiped_blue": "§c%1$s已无人在线，%2$s获胜！",

@@ -70,6 +70,9 @@ public class CssfClient implements ClientModInitializer {
         // 旧版 CSTMM 客户端缓存自动迁移（config/cstmm/client → config/cssf/client）：
         // 与服务端共用同一迁移入口，幂等（单机集成服两端各调一次，第二次因旧目录已改名而跳过）
         cn.woshiikun_1145.mcmod.choco.cssf.migration.LegacyConfigMigrator.migrate();
+        // 【作用】IMBlocker 兼容：自绘输入框不在其文本框收集名单，主菜单被屏蔽 IME——
+        //        自动把 MatchMenuScreen 写入其 screenWhitelist（未装 IMBlocker 时静默跳过）
+        cn.woshiikun_1145.mcmod.choco.cssf.client.util.ImBlockerCompat.ensureWhitelisted();
 
         // 现代 GUI 自定义 shader（毛玻璃 ui_blur / 圆角矩形 ui_rounded）注册：
         // 资源在 assets/cssf/shaders/core/，首次使用时由 ShaderProgramManager 懒加载
@@ -80,8 +83,8 @@ public class CssfClient implements ClientModInitializer {
         // 【作用】客户端本地调试命令（/cssf debug 纯客户端演示分支：保护模式测试/HUD 演示开关/流程模拟）
         cn.woshiikun_1145.mcmod.choco.cssf.client.command.ClientDebugCommands.register();
         HudOverlay.init();
-        // 【作用】客户端移动输入冻结（准备阶段/暂停中清空移动输入，替代旧药水冻结方案）
-        cn.woshiikun_1145.mcmod.choco.cssf.client.core.ClientInputFreezer.register();
+        // 【作用】移动输入冻结由 client/mixin/InputMixin 实现（Input.tick TAIL 清输入；
+        //        END_CLIENT_TICK 帧末清零会被下一 tick 的 input.tick 重算覆盖而失效，故弃用）
         // 投票 HUD 渲染（CS2 风格左侧滑入投票面板：开局/踢人/加时/名牌投票状态堆叠显示）
         cn.woshiikun_1145.mcmod.choco.cssf.client.hud.VoteHudOverlay.init();
         // Toast 提示栏 HUD 渲染（游戏内屏幕右上）：主菜单/商店/配置界面打开时由界面自身渲染

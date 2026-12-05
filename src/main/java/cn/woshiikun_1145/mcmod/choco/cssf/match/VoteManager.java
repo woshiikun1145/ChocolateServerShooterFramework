@@ -376,9 +376,8 @@ public class VoteManager implements VoteApi {
             vote.noVotes++;
         }
 
-        String progress = LangUtil.trs("cssf.msg.vote.progress", vote.yesVotes, vote.noVotes, vote.requiredYes);
-        broadcastVoteMessage(session, progress);
-        // 【作用】投票 HUD 计票更新（票数/本人票态逐玩家定向下发）
+        // 投票 HUD 计票更新（票数/本人票态逐玩家定向下发）；逐票聊天播报已删（HUD 实时票数已覆盖，
+        // 聊天只保留发起提示与结果播报，避免每票刷屏）
         broadcastVoteHud(session, vote, VoteHudEvent.UPDATE, null, null);
 
         // 【修改】统一提前结算①：同意过半（> 参与者总数/2）且同意 ≥ 2 → 立即通过并执行
@@ -435,8 +434,7 @@ public class VoteManager implements VoteApi {
             vote.noVotes++;
         }
 
-        broadcastVoteMessageToTeam(session, teamMembers,
-                LangUtil.trs("cssf.msg.vote.progress", vote.yesVotes, vote.noVotes, vote.requiredYes));
+        // 逐票聊天播报已删（同通用投票：HUD 实时票数覆盖，聊天只保留发起提示与结果播报）
         broadcastVoteHud(session, vote, VoteHudEvent.UPDATE, null, null, false, teamMembers);
 
         if (vote.yesVotes >= vote.requiredYes) {

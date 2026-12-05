@@ -276,6 +276,10 @@ public class ModernTextField {
 
     /**
      * 键盘按键：仅持有焦点时处理（编辑/导航/剪贴板），其余按键不消费交回宿主。
+     * 与原版 EditBox 对齐：焦点时吞掉一切可打印字符键（含中文 IME 组合期间的字母键）——
+     * 否则组合中的字母会泄漏到原版 KeyBinding（移动/打开聊天等），打断输入法组合，
+     * 表现为输入框内无法正常用中文输入法打字。ESC/TAB/F1~F12/回车等功能键仍交回宿主
+     * （界面关闭、对话框、子导航切换不受影响）。
      * 参数：keyCode GLFW 键码；scanCode 扫描码；modifiers 修饰键位掩码
      * 返回值：true = 本框已消费该按键
      */
@@ -355,7 +359,11 @@ public class ModernTextField {
                 return true;
             }
             default -> {
-                return false;
+                // 吞掉可打印字符键（SPACE~WORLD_2 覆盖字母/数字/标点，KP 区为小键盘等价键）：
+                // 防止中文 IME 组合期间的字母键触发原版 KeyBinding；功能键交回宿主
+                boolean printable = (keyCode >= GLFW.GLFW_KEY_SPACE && keyCode <= GLFW.GLFW_KEY_WORLD_2)
+                        || (keyCode >= GLFW.GLFW_KEY_KP_0 && keyCode <= GLFW.GLFW_KEY_KP_EQUAL);
+                return printable;
             }
         }
     }

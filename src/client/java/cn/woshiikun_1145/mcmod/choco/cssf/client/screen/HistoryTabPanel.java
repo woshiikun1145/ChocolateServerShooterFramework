@@ -118,7 +118,10 @@ public class HistoryTabPanel {
             cardRects.add(new int[]{i, innerX, rowY, innerW, cardH});
             rowY += cardH + CARD_GAP;
         }
-        contentHeight = rowY - y - CARD_GAP;
+        // 【修改】内容总高必须还原 scrollOffset（rowY 含 -scrollOffset 偏移）——否则滚动越多
+        //        contentHeight 越小、钳制上限越低，形成负反馈：滚动只能停在 (内容高-视口)/2 处
+        //        （此前队列页同款问题的根因）
+        contentHeight = rowY - y - CARD_GAP + scrollOffset;
     }
 
     /** 绘制单张战绩卡片：结果色条 + 概要两行；展开时在下方追加队友/对手详情区。 */

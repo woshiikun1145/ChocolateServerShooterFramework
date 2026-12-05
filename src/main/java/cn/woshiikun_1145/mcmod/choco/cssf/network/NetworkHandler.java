@@ -1319,12 +1319,14 @@ public class NetworkHandler {
      * KILLS 制地图尤其明显。快照按玩家记录而非按对局——中途补位/外部 API 加入的玩家
      * 无历史快照，下一次广播必发，避免 KILLS 图上补位玩家长期无 HUD。
      * 断线时清除记录（重连后首包必然重发）。
+     * 【修改】快照纳入 extraJson（含 paused/pauseRemaining 暂停字段）——否则暂停状态变化
+     * 被去重吞掉，客户端暂停倒计时静止（隔数秒才随比分变化偶尔刷新）且 --:-- 不显示。
      * 【被谁使用】MatchManager（每秒对局广播、结算清除 HUD）。
      */
     public static void sendHudData(ServerPlayerEntity player, HudDataPayload payload) {
         HudSnapshot snapshot = new HudSnapshot(payload.mapName(), payload.redKills(),
                 payload.blueKills(), payload.remainingSeconds(), payload.inGame(),
-                payload.phase(), payload.rosterJson());
+                payload.phase(), payload.rosterJson(), payload.extraJson());
         if (!Objects.equals(lastHudSent.put(player.getUuid(), snapshot), snapshot)) {
             ServerPlayNetworking.send(player, payload);
         }
@@ -1334,7 +1336,7 @@ public class NetworkHandler {
     private static final Map<UUID, HudSnapshot> lastHudSent = new ConcurrentHashMap<>();
 
     private record HudSnapshot(String mapName, int redKills, int blueKills, int remainingSeconds,
-                               boolean inGame, int phase, String rosterJson) {}
+                               boolean inGame, int phase, String rosterJson, String extraJson) {}
 
     /**
      * 【作用】确保 HUD 花名册引用的战队徽标已向该玩家下发过分片（内容寻址，同一徽标只发一次）。

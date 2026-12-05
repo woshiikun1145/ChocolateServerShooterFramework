@@ -13,7 +13,8 @@
     "KeyBindingMixin",
     "SoundSystemMixin",
     "PlayerEntityRendererMixin",
-    "ScreenGuardianMixin"
+    "ScreenGuardianMixin",
+    "InputMixin"
   ],
   "injectors": {
     "defaultRequire": 1

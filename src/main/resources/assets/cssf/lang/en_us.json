@@ -903,7 +903,6 @@
     "cssf.msg.vote.overtime_pass": "§aOvertime vote passed! Overtime extended by 30 seconds!",
     "cssf.msg.vote.overtime2_hud_title": "Play the next overtime?",
     "cssf.msg.vote.overtime2_msg": "§6=== Overtime 3:3 ===\n§ePlay the next overtime?\n§aRequires %s yes votes (majority)\n§7Press §aF7 §7yes  |  Press §cF8 §7no  |  30 s remaining",
-    "cssf.msg.vote.progress": "§7Vote progress: §a%1$s §7yes  |  §c%2$s §7no  |  §a%3$s §7yes votes required",
     "cssf.msg.vote.target_not_in_match": "§cThis player is not in any match!",
     "cssf.msg.vote.target_offline": "§eThe target player is offline; vote cancelled",
     "cssf.msg.vote.team_wiped_blue": "§cThe %1$s has no players online; the %2$s wins!",
