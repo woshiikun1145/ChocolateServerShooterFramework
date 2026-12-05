@@ -60,17 +60,16 @@ final class ObserverHudOverlay {
     // 死亡骷髅头文字（按需求以文字形式显示）
     private static final String SKULL_TEXT = "☠";
 
-    // ==================== HP 背景条（卡片背景=生命值条，图 2 风格） ====================
-    // 玩家最大生命值（花名册仅下发当前 HP，按原版默认 20 折算比例）
-    private static final int MAX_HP = 20;
+    // ==================== HP 背景条（卡片背景=生命值条，图 2/3/4 语义） ====================
     // 受伤红段动画时序：受伤后 0.5s 内无变化保持 → 0.3s 滑出（宽度收缩至 0）
     private static final long HP_HOLD_MS = 500;
     private static final long HP_SLIDE_MS = 300;
     // 各玩家最近一次 HP 下降的变化前 HP 快照（红段右缘位置）与变化时刻
     private static final Map<UUID, Integer> hpBeforeChange = new HashMap<>();
     private static final Map<UUID, Long> hpChangeAt = new HashMap<>();
-    // HP 填充条（白色半透明覆盖在队色底上）与受伤红段颜色
-    private static final int HP_FILL = 0x66FFFFFF;
+    // 卡片空血区底色（灰）：血量不满时填充段右侧露出，死亡/离线整卡灰
+    private static final int BG_EMPTY = 0xC6AAAAAA;
+    // 受伤红段颜色（本次损失的血量区，滑出后露出灰底）
     private static final int HP_DAMAGE = 0xC0FF4040;
 
     // ==================== 卡片布局常量（GUI 缩放坐标） ====================
@@ -109,7 +108,6 @@ final class ObserverHudOverlay {
     private static final int BG_RED = 0xC6B03030;
     private static final int BG_BLUE = 0xC62E62B4;
     private static final int BG_T = 0xC6B8860B;
-    private static final int BG_DEAD = 0xC6AAAAAA;
 
     // 【作用】主手物品渲染缓存（物品串 → 解析后的 ItemStack；解析失败缓存 null 避免每帧重复解析）
     private static final Map<String, ItemStack> ITEM_CACHE = new HashMap<>();
@@ -232,7 +230,7 @@ final class ObserverHudOverlay {
             red.add(e.uuid().equals(MOCK_DEAD_UUID)
                     ? new HudOverlay.RosterEntry(e.uuid(), e.name(), e.team(), e.kills(), e.deaths(),
                             e.lastLifeKills(), e.clanAbbr(), e.clanName(), e.badge(),
-                            e.avatarType(), e.avatarId(), e.defuseKit(), deadHp, e.money(), e.weapon())
+                            e.avatarType(), e.avatarId(), e.defuseKit(), deadHp, e.maxHp(), e.money(), e.weapon())
                     : e);
         }
         if (deadHp == 0) {
@@ -246,12 +244,12 @@ final class ObserverHudOverlay {
         return new ViewData("OB 调试预览", 8, 6, true, 2, 0, 1, 3, 100, false, 0, roster);
     }
 
-    /** 【作用】构建模拟花名册条目（空头像绑定/徽标；hp/money/w 供观察者卡片渲染）。 */
+    /** 【作用】构建模拟花名册条目（空头像绑定/徽标；hp/money/w 供观察者卡片渲染，maxHp 固定 100=调试演示用 100 制血量）。 */
     private static HudOverlay.RosterEntry entry(String uuid, String name, int team, int kills, int deaths,
                                                 int hp, String weapon, int money, String clanAbbr) {
         return new HudOverlay.RosterEntry(UUID.fromString(uuid), name, team, kills, deaths, 0,
                 clanAbbr, clanAbbr.isEmpty() ? "" : "TEAM " + clanAbbr, "",
-                "", "", false, hp, money, weapon);
+                "", "", false, hp, 100, money, weapon);
     }
 
     // ==================== 渲染 ====================
@@ -375,14 +373,12 @@ final class ObserverHudOverlay {
         int scaledW = context.getScaledWindowWidth();
         int x = leftSide ? 2 : scaledW - 2 - width;
 
-        // 底色：队伍对应颜色，死亡随 shrinkT 灰化（图三）；文字同步变淡
-        int baseBg = teamBackgroundColor(team, view);
-        int bg = mixColor(baseBg, BG_DEAD, shrinkT);
-        context.fill(x, y, x + width, y + CARD_H, HudOverlay.applyFade(bg));
-        // 【作用】HP 背景条（图 2 风格）：白色填充段=当前血量比例，紧随其后的红色段=
-        //        本次受伤损失的血量（0.5s 内无变化后 0.3s 滑出）；内缩 1px 避开卡片边框，
-        //        死亡（HP=0）无填充段，红段表现最后一次伤害
-        drawHpBarBackground(context, e, x, y, width);
+        // 底色：空血灰底（血量比例的队色填充由 HP 背景条绘制；死亡/离线填充归零自然灰化，
+        // 图 2/3 语义：队色填充段=当前血量、灰=空血区、红=受伤损失段）；文字随 shrinkT 变淡
+        context.fill(x, y, x + width, y + CARD_H, HudOverlay.applyFade(BG_EMPTY));
+        // 【作用】HP 背景条（图 2/3/4 语义）：队色填充段从卡片左缘铺 (hp/maxHp) 比例宽度，
+        //        受伤红段紧随其后（0.5s 内无变化后 0.3s 滑出露出灰底）；内缩 1px 避开边框
+        drawHpBarBackground(context, e, team, view, x, y, width);
         context.drawBorder(x, y, width, CARD_H, HudOverlay.applyFade(0x66FFFFFF));
         int textBase = mixColor(0xFFFFFFFF, 0xFFBBBBBB, shrinkT);
 
@@ -467,28 +463,31 @@ final class ObserverHudOverlay {
     // ==================== 工具 ====================
 
     /**
-     * 【作用】HP 背景条绘制（卡片背景=生命值条，图 2 风格）：
-     *         白色填充段 = 当前血量 / 20 比例宽度；红色段 = 最近一次受伤损失的血量比例宽度，
-     *         紧贴填充段右缘（左队向右延伸 / 右队向左延伸同向一致——统一从卡片左缘向右布局），
-     *         受伤 0.5s 内保持全宽，无进一步变化后 0.3s 内宽度收缩至 0（滑出动画）。
-     *         离线（HP=-1）不绘制；调试模拟数据同样生效（与死亡模拟演示叠加）。
-     * 【被谁使用】drawPlayerCard（每帧，底色绘制后、内容绘制前）。仅客户端。
-     * 参数：context 绘制上下文；e 玩家条目；x/y 卡片左上角；width 当前卡片宽度（死亡缩短中随之变化）
+     * 【作用】HP 背景条绘制（卡片背景=生命值条，图 2/3/4 语义）：
+     *         卡片底为空血灰色，队色填充段从左缘铺 (hp/maxHp)×内宽（图 4 公式 y=(hN÷hM)×100%×x）；
+     *         受伤红段紧跟填充段右缘（宽度=本次损失血量比例，受伤 0.5s 内保持全宽，
+     *         无进一步变化后 0.3s 内收缩至 0 滑出、露出灰底）。离线（HP=-1）只留灰底；
+     *         死亡（hp=0）填充归零、红段表现最后一次伤害后滑出 → 整卡灰。
+     * 【被谁使用】drawPlayerCard（每帧，空血灰底绘制后、边框前）。仅客户端。
+     * 参数：context 绘制上下文；e 玩家条目；team 队伍号；view 视图数据（取攻防身份定队色）；
+     *       x/y 卡片左上角；width 当前卡片宽度（死亡缩短中随之变化）
      * 返回值：无
      */
-    private static void drawHpBarBackground(DrawContext context, HudOverlay.RosterEntry e,
-                                            int x, int y, int width) {
+    private static void drawHpBarBackground(DrawContext context, HudOverlay.RosterEntry e, int team,
+                                            ViewData view, int x, int y, int width) {
         int hp = e.hp();
         if (hp < 0 || width <= 2) return;
         int innerW = width - 2;
         int barX = x + 1;
         int barTop = y + 1;
         int barBottom = y + CARD_H - 1;
+        int maxHp = Math.max(1, e.maxHp());
 
-        // 白色填充段：当前血量比例
-        int fillW = Math.round(innerW * Math.min(1f, hp / (float) MAX_HP));
+        // 队色填充段：当前血量比例（队色与卡片原本底色同源，血量不满时右侧露出灰底）
+        int fillW = Math.round(innerW * Math.min(1f, hp / (float) maxHp));
         if (fillW > 0) {
-            context.fill(barX, barTop, barX + fillW, barBottom, HudOverlay.applyFade(HP_FILL));
+            context.fill(barX, barTop, barX + fillW, barBottom,
+                    HudOverlay.applyFade(teamBackgroundColor(team, view)));
         }
 
         // 受伤红段：变化前 HP 与当前 HP 的差值比例宽度（0.5s 稳定 + 0.3s 滑出）
@@ -507,7 +506,7 @@ final class ObserverHudOverlay {
                 return;
             }
         }
-        int lostW = Math.round(innerW * Math.min(1f, (before - hp) / (float) MAX_HP) * redRatio);
+        int lostW = Math.round(innerW * Math.min(1f, (before - hp) / (float) maxHp) * redRatio);
         int redStart = barX + fillW;
         if (lostW > 0 && redStart + lostW <= x + width - 1) {
             context.fill(redStart, barTop, redStart + lostW, barBottom, HudOverlay.applyFade(HP_DAMAGE));

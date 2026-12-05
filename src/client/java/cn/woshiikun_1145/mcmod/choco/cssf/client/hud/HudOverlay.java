@@ -122,12 +122,12 @@ public class HudOverlay implements HudRenderCallback {
      * uuid/名字/队伍(1红2蓝)/本局击杀/本局死亡/上一条命击杀/战队缩写/战队全名/徽标引用/头像绑定/
      * 拆弹装备持有（爆破图 CT 专属，true=卡片显示拆弹器标记）/
      * hp（服务端实时下发的血量，观察者 HUD 用；-1=离线，0=阵亡）/
-     * money（匹配内货币，仅爆破图；-1=无经济列）/ weapon（最近上报的主手物品 id，空串=空手/未上报）。
+     * maxHp（最大生命值，HP 卡片背景条按 hp/maxHp 比例填充；缺省 20）/ money（匹配内货币，仅爆破图；-1=无经济列）/ weapon（最近上报的主手物品 id，空串=空手/未上报）。
      */
     record RosterEntry(UUID uuid, String name, int team, int kills, int deaths,
                        int lastLifeKills, String clanAbbr, String clanName, String badge,
                        String avatarType, String avatarId, boolean defuseKit,
-                       int hp, int money, String weapon) {}
+                       int hp, int maxHp, int money, String weapon) {}
 
     // ==================== 布局常量（GUI 缩放坐标） ====================
     // 名字条高度
@@ -844,8 +844,9 @@ public class HudOverlay implements HudRenderCallback {
                     optString(o, "at"),
                     optString(o, "ai"),
                     o.has("kit") && o.get("kit").isJsonPrimitive() && o.get("kit").getAsBoolean(),
-                    // 观察者 HUD 扩展字段：h=血量（-1 离线）/m=金额（缺省 -1 无经济列）/w=主手物品 id
+                    // 观察者 HUD 扩展字段：h=血量（-1 离线）/hm=最大生命值（缺省 20）/m=金额（缺省 -1 无经济列）/w=主手物品 id
                     o.has("h") ? optInt(o, "h") : -1,
+                    o.has("hm") ? Math.max(1, optInt(o, "hm")) : 20,
                     o.has("m") ? optInt(o, "m") : -1,
                     optString(o, "w")
             ));

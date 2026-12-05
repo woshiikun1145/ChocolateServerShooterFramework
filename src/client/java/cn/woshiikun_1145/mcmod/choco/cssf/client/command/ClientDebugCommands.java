@@ -23,7 +23,7 @@ import net.minecraft.text.Text;
  *         hud_test mvp_banner|victory_banner|spectate_ui <t|f>（HUD 演示数据开关）、
  *         hud_test vote（模拟投票 HUD 面板）、hud_test match_succeeded（本地驱动
  *         匹配成功确认界面三阶段流程模拟：队伍偏好 → 名牌投票 → 结算播报，不开局）。
- *         根节点 /cssfc 与服务端命令树零交集：Fabric 客户端命令按根节点拦截且同名根
+ *         根节点 /cssf_client 与服务端命令树零交集：Fabric 客户端命令按根节点拦截且同名根
  *         不合并 Tab 补全，独立根节点保证服务端 /cssf 全部子命令（含 hud_test
  *         match_info_hud）可达、客户端命令 Tab 补全正常。
  * 【被谁使用】CssfClient#onInitializeClient（注册回调）。仅客户端。
@@ -51,7 +51,7 @@ public final class ClientDebugCommands {
 
     /**
      * 【作用】注册客户端调试命令树与 match_succeeded 模拟流程的 tick 推进。
-     *         根节点使用独立的 §e/cssfc§r（CSSF Client）：Fabric 客户端命令按根节点拦截，
+     *         根节点使用独立的 §e/cssf_client§r（CSSF Client）：Fabric 客户端命令按根节点拦截，
      *         若与服务端 /cssf 同名会吞掉服务端独有子命令（如 hud_test match_info_hud
      *         报客户端语法错误不可达）且 Tab 补全不合并——独立根节点后服务端命令不受影响。
      * 【被谁使用】CssfClient#onInitializeClient。仅客户端。
@@ -60,7 +60,7 @@ public final class ClientDebugCommands {
      */
     public static void register() {
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) -> dispatcher.register(
-                ClientCommandManager.literal("cssfc")
+                ClientCommandManager.literal("cssf_client")
                         .then(ClientCommandManager.literal("debug")
                                 .then(ClientCommandManager.literal("exception_protect_test_client")
                                         .executes(ClientDebugCommands::runExceptionProtectTest))

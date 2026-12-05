@@ -1461,6 +1461,10 @@ public class MatchManager implements MatchApi {
             // 【作用】观察者 HUD 花名册字段（常规 HUD 忽略，观察者三块布局渲染用）：
             // h = 当前血量（服务端实时读，向上取整；离线为 -1 客户端灰显整行，死亡为 0）
             o.addProperty("h", online != null ? (int) Math.ceil(Math.max(0, online.getHealth())) : -1);
+            // hm = 最大生命值（HP 卡片背景条按 (h/hm) 比例填充；离线省略，客户端兜底 20）
+            if (online != null) {
+                o.addProperty("hm", (int) Math.ceil(online.getMaxHealth()));
+            }
             // w = 主手物品注册 id（客户端每秒上报 HeldItemPayload；未上报/空手省略字段，去重友好）
             String held = session.getHeldItem(uuid);
             if (held != null && !held.isEmpty()) {
