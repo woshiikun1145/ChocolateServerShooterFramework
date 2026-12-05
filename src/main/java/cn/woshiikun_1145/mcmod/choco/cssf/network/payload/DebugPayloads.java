@@ -59,29 +59,4 @@ public final class DebugPayloads {
             return ID;
         }
     }
-
-    /**
-     * 客户端测试异常触发包（S2C，空负载）：/cssf debug exception_protect_test_client
-     * 由服务端发给执行者客户端，客户端收到后抛出一次测试异常，走客户端保护模式
-     * 完整流程（控制台堆栈 + client_fatalerr.log + 保护弹窗 + 快速重启选项）。
-     */
-    public record ClientExceptionTestPayload() implements CustomPayload {
-
-        // 【作用】包类型标识（cssf:client_exception_test），由 NetworkHandler 注册并由网络层路由
-        public static final Id<ClientExceptionTestPayload> ID = new Id<>(
-                Identifier.of("cssf", "client_exception_test")
-        );
-
-        // 【作用】编解码器：空负载（收发均为空操作，仅作为触发信号）
-        public static final PacketCodec<PacketByteBuf, ClientExceptionTestPayload> CODEC = PacketCodec.of(
-                (payload, buf) -> {
-                },
-                buf -> new ClientExceptionTestPayload()
-        );
-
-        @Override
-        public Id<ClientExceptionTestPayload> getId() {
-            return ID;
-        }
-    }
 }

@@ -114,15 +114,18 @@ public class ProfileTabPanel {
         if (dropdownOpen) {
             dropdownOpen = false;
             if (r != null) {
-                // 点在选项上：切换排序方式（选项列表位于按钮正下方）
-                int optIndex = (int) ((mouseY - (r[1] + r[3] + 2)) / DROPDOWN_H);
-                boolean inColumn = mouseX >= r[0] && mouseX <= r[0] + r[2]
-                        && optIndex >= 0 && optIndex < SortMode.values().length
-                        && mouseY >= r[1] + r[3] + 2 + optIndex * DROPDOWN_H
-                        && mouseY < r[1] + r[3] + 2 + (optIndex + 1) * DROPDOWN_H;
-                if (inColumn) {
-                    sortMode = SortMode.values()[optIndex];
-                    return true;
+                // 点在选项上：切换排序方式（CS2 深色面板右对齐按钮下方，与 drawDropdownOverlay 同几何）
+                int panelW = DROPDOWN_W + 24;
+                int panelX = r[0] + r[2] - panelW;
+                int panelTop = r[1] + r[3] + 2;
+                SortMode[] modes = SortMode.values();
+                for (int i = 0; i < modes.length; i++) {
+                    int oy = panelTop + 2 + i * DROPDOWN_H;
+                    if (mouseX >= panelX && mouseX <= panelX + panelW
+                            && mouseY >= oy && mouseY < oy + DROPDOWN_H) {
+                        sortMode = modes[i];
+                        return true;
+                    }
                 }
             }
             // 点击下拉框外：仅收起；点在履历页内容区外不吞掉点击（侧边栏等仍可正常交互）
@@ -329,9 +332,10 @@ public class ProfileTabPanel {
     }
 
     /**
-     * 【作用】绘制展开的排序下拉选项浮层（全立即模式）：先 context.draw() 全量提交批处理内容，
-     *         再逐项将不透明矩形（drawRoundedRect）与文字（CssfUi.drawTextImmediate）直接写入
-     *         framebuffer——矩形与文字的落屏顺序即代码顺序，物理上盖住一切先前内容，
+     * 【作用】绘制展开的排序下拉选项浮层（CS2 深色面板样式，与设置页下拉同款，全立即模式）：
+     *         先 context.draw() 全量提交批处理内容，再整体画一块深色不透明面板（右对齐于
+     *         按钮下方）+ 每行选项文字直接写入 framebuffer（当前项白色加亮、悬停行浅色底条）——
+     *         矩形与文字的落屏顺序即代码顺序，物理上盖住一切先前内容，
      *         与批处理提交时序完全无关，任何渲染管线都不可能穿透。
      * 【被谁使用】MatchMenuScreen#render（内容绘制与切页遮罩之后调用）。仅客户端。
      * 参数：context 绘制上下文；mouseX/mouseY 鼠标位置（选项悬停高亮）
@@ -344,26 +348,28 @@ public class ProfileTabPanel {
         TextRenderer tr = menu.font();
         // ① 全量提交批处理内容：framebuffer 上此刻是"已画好的全部下层内容"
         context.draw();
-        int btnX = r[0];
-        int btnY = r[1];
         SortMode[] modes = SortMode.values();
+        int panelW = DROPDOWN_W + 24;
+        int panelH = modes.length * DROPDOWN_H + 4;
+        // 面板右缘对齐按钮右缘：向左展开（防溢出屏幕右侧）
+        int panelX = r[0] + r[2] - panelW;
+        int panelTop = r[1] + r[3] + 2;
+        // ② 整块深色面板直接写入 framebuffer（alpha 0xFF，物理盖住下层；CS2 风格固定深色）
+        cn.woshiikun_1145.mcmod.choco.cssf.client.ui.CssfUi.drawRoundedRect(
+                panelX, panelTop, panelX + panelW, panelTop + panelH, 3,
+                0xF0141414, 0x55FFFFFF, 0.75f);
+        // ③ 逐行选项文字直接写入 framebuffer（落屏在面板之后，物理浮于其上）
         for (int i = 0; i < modes.length; i++) {
-            int oy = btnY + DROPDOWN_H + 2 + i * DROPDOWN_H;
-            boolean optHover = mouseX >= btnX && mouseX <= btnX + DROPDOWN_W
+            int oy = panelTop + 2 + i * DROPDOWN_H;
+            boolean optHover = mouseX >= panelX && mouseX <= panelX + panelW
                     && mouseY >= oy && mouseY < oy + DROPDOWN_H;
             boolean selected = modes[i] == sortMode;
-            // ② 不透明矩形直接写入 framebuffer（alpha 0xFF，物理盖住下层）
-            cn.woshiikun_1145.mcmod.choco.cssf.client.ui.CssfUi.drawRoundedRect(
-                    btnX, oy, btnX + DROPDOWN_W, oy + DROPDOWN_H, 4,
-                    optHover ? 0xFF2E2E2E : 0xFF212121,
-                    optHover || selected ? cn.woshiikun_1145.mcmod.choco.cssf.client.ui.ModernUi.CARD_BORDER : 0,
-                    1f);
-            // ③ 文字直接写入 framebuffer（落屏在矩形之后，物理浮于其上）
-            int labelColor = selected
-                    ? cn.woshiikun_1145.mcmod.choco.cssf.client.ui.ModernUi.accent()
-                    : cn.woshiikun_1145.mcmod.choco.cssf.client.ui.ModernUi.TEXT_PRIMARY;
+            if (optHover) {
+                context.fill(panelX + 1, oy, panelX + panelW - 1, oy + DROPDOWN_H, 0x30FFFFFF);
+            }
             cn.woshiikun_1145.mcmod.choco.cssf.client.ui.CssfUi.drawTextImmediate(tr,
-                    (selected ? "✔ " : "   ") + modes[i].label(), btnX + 8, oy + 4, labelColor, true);
+                    modes[i].label(), panelX + 8, oy + 4,
+                    selected ? 0xFFFFFFFF : 0xFFAAAAAA, selected);
         }
     }
 

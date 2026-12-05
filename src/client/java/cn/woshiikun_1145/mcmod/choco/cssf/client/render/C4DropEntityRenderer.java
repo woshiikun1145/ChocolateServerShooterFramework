@@ -14,11 +14,11 @@ import net.minecraft.client.util.math.MatrixStack;
 import net.minecraft.item.ItemStack;
 import net.minecraft.util.Identifier;
 import net.minecraft.util.math.MathHelper;
-import net.minecraft.util.math.RotationAxis;
 
 /**
- * 【作用】C4 掉落实体渲染器（cssf:item_c4）：渲染 cssf:c4 物品的 GUI/地面模型，
- *         随存活时间缓慢自转 + 上下悬浮（原版掉落物观感），缩放 0.5。
+ * 【作用】C4 掉落实体渲染器（cssf:item_c4）：渲染 cssf:c4 物品的地面模型，
+ *         不自转（固定朝向）+ 轻微上下悬浮，缩放 0.7（比原版掉落物更大更醒目，
+ *         用户需求：cssf:item_c4 不旋转、实体变大一点）。
  * 【被谁使用】CssfClient（EntityRendererRegistry 注册 cssf:item_c4 → 本类）。仅客户端。
  */
 @Environment(EnvType.CLIENT)
@@ -33,8 +33,8 @@ public class C4DropEntityRenderer extends EntityRenderer<C4DropEntity> {
     }
 
     /**
-     * 【作用】渲染掉落的 C4：上移 0.3（悬浮在碰撞盒内目视居中）→ Y 轴缓慢自转 →
-     *         缩放 0.5 → FIXED 模式渲染 cssf:c4 物品模型。
+     * 【作用】渲染掉落的 C4：上移 0.3（悬浮在碰撞盒内目视居中）→ 固定朝向（不自转）→
+     *         缩放 0.7 → FIXED 模式渲染 cssf:c4 物品模型。
      * 参数：entity 掉落实体；yaw 朝向（未使用）；tickDelta 帧间插值；matrices 矩阵栈；
      *       vertexConsumers 顶点消费者；light 光照值
      * 返回值：无
@@ -46,8 +46,7 @@ public class C4DropEntityRenderer extends EntityRenderer<C4DropEntity> {
         // 上下悬浮：原版掉落物同款 sin 波动（周期约 2.5 秒，幅度 0.1）
         float hover = MathHelper.sin((entity.age + tickDelta) * 0.1f) * 0.05f + 0.05f;
         matrices.translate(0.0, 0.3 + hover, 0.0);
-        matrices.multiply(RotationAxis.POSITIVE_Y.rotationDegrees((entity.age + tickDelta) * 1.5f));
-        matrices.scale(0.5f, 0.5f, 0.5f);
+        matrices.scale(0.7f, 0.7f, 0.7f);
         this.itemRenderer.renderItem(stack, ModelTransformationMode.FIXED, false,
                 matrices, vertexConsumers, light, OverlayTexture.DEFAULT_UV,
                 this.itemRenderer.getModel(stack, entity.getWorld(), null, 0));

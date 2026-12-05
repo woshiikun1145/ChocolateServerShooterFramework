@@ -238,26 +238,27 @@ public class ClientNetworkHandler {
         // ========== 匹配成功两步确认流程接收 ==========
         ClientPlayNetworking.registerGlobalReceiver(cn.woshiikun_1145.mcmod.choco.cssf.network.payload.MatchPayloads.MatchReadyPayload.ID,
                 (payload, context) -> ClientModGuardian.exec(context, "S2C MatchReady", () -> {
-                    // DONE：流程结束（开局已发起/投票未通过/流程被取消），清除"用户已关闭弹窗"
-                    // 标记（恢复后续投票弹窗可打开）并关闭确认界面恢复原有界面
+                    // DONE：流程结束（开局已发起/投票未通过/流程被取消），关闭确认界面恢复原有界面
                     if (cn.woshiikun_1145.mcmod.choco.cssf.network.payload.MatchPayloads.MatchReadyPayload.STEP_DONE.equals(payload.step())) {
-                        cn.woshiikun_1145.mcmod.choco.cssf.client.screen.MatchReadyScreen.clearUserClosed();
                         if (context.client().currentScreen instanceof cn.woshiikun_1145.mcmod.choco.cssf.client.screen.MatchReadyScreen s) {
                             s.close();
                         }
                         return;
                     }
                     // START_VOTE/TEAM/NAMETAGS：已在确认界面则原地推进阶段（同为开局投票阶段时
-                    // 仅刷新实时票数）；否则覆盖当前任意界面打开——但用户本轮已主动关闭弹窗时
-                    // 不再重开（服务端按默认值推进；新一轮投票由 DONE 清标记后恢复打开）
+                    // 仅刷新实时票数与投票状况名单）；否则覆盖当前任意界面打开。
+                    // 【修复】"关闭弹窗后不再弹出"问题：删除 userClosed 阻塞重开逻辑——用户关闭只是
+                    // 临时隐藏，服务端任何投票更新/阶段推进包都会重新弹出（直到 DONE 流程结束）
                     if (context.client().currentScreen instanceof cn.woshiikun_1145.mcmod.choco.cssf.client.screen.MatchReadyScreen s) {
                         s.updateTo(payload.step(), payload.mapName(), payload.modeName(), payload.remainingSeconds(),
-                                payload.yesVotes(), payload.noVotes(), payload.totalVoters());
-                    } else if (!cn.woshiikun_1145.mcmod.choco.cssf.client.screen.MatchReadyScreen.isUserClosed()) {
+                                payload.yesVotes(), payload.noVotes(), payload.totalVoters(),
+                                payload.playersJson(), payload.votesJson());
+                    } else {
                         context.client().setScreen(new cn.woshiikun_1145.mcmod.choco.cssf.client.screen.MatchReadyScreen(
                                 payload.step(), payload.mapName(), payload.modeName(),
                                 payload.remainingSeconds(), payload.yesVotes(), payload.noVotes(),
-                                payload.totalVoters(), context.client().currentScreen));
+                                payload.totalVoters(), payload.playersJson(), payload.votesJson(),
+                                context.client().currentScreen));
                     }
                 }));
 
@@ -365,15 +366,6 @@ public class ClientNetworkHandler {
                 ToastManager.show(payload.message().substring(6));
                 return;
             }
-            // 服务端 "HUDTEST:" 调试通道 → HUD 横幅调试开关（/cssf debug hud_test，仅影响本客户端）
-            if (payload.message() != null && payload.message().startsWith("HUDTEST:")) {
-                String[] parts = payload.message().substring(8).split(":");
-                if (parts.length == 2) {
-                    boolean enable = parts[1].equalsIgnoreCase("t") || parts[1].equalsIgnoreCase("true");
-                    HudOverlay.setDebugBanner(parts[0], enable);
-                }
-                return;
-            }
             // 队列重复加入提示改走 Toast（不打断操作；配合客户端"已在队列时再次加入不关闭界面"）
             if (payload.message() != null && payload.message().contains(LangUtil.trs("cssf.client.net.already_in_queue_or_game"))) {
                 ToastManager.show(payload.message());
@@ -428,14 +420,6 @@ public class ClientNetworkHandler {
                 // 损坏 JSON：保留旧缓存（静默降级，不影响命令本身）
             }
         }));
-
-        // ========== 客户端测试异常触发（/cssf debug exception_protect_test_client） ==========
-        // 【作用】收到空负载触发包后抛出一次测试异常，走客户端保护模式完整流程
-        //        （控制台堆栈 + client_fatalerr.log + 保护弹窗 + 快速重启选项），不崩溃游戏
-        ClientPlayNetworking.registerGlobalReceiver(ClientExceptionTestPayload.ID, (payload, context) ->
-                ClientModGuardian.exec(context, "S2C ClientExceptionTest", () ->
-                        ClientModGuardian.engage(LangUtil.trs("cssf.client.net.where_debug_exception_test"),
-                                new RuntimeException(LangUtil.trs("cssf.client.net.debug_exception_message")))));
 
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) ->
                 ClientModGuardian.run(LangUtil.trs("cssf.client.net.where_disconnect"), () -> {

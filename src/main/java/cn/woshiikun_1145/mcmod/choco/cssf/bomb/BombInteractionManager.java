@@ -262,6 +262,44 @@ public class BombInteractionManager {
     }
 
     /**
+     * 【作用】C4 主动扔出转换（ServerPlayNetworkHandlerMixin 的 DROP_ITEM/DROP_ALL_ITEMS 拦截入口）：
+     *         对局中玩家按 Q 丢弃主手 cssf:c4 时，不生成原版 minecraft:item 掉落物，改为在
+     *         眼前位置生成 C4 掉落实体（cssf:item_c4，沿视线方向抛出），并清空主手 C4、
+     *         若扔出者为携带者则清空携带者标记（实体落地后其他 T 方靠近拾取即重新登记）。
+     *         非对局玩家（或对局已结束）丢弃 C4 不拦截（返回 false 走原版掉落）。
+     * 【被谁使用】mixin.ServerPlayNetworkHandlerMixin#cssf$interceptC4Drop（仅服务端）。
+     * 参数：player 丢弃玩家；entire true=丢整组（Ctrl+Q）/ false=丢单个（Q）
+     * 返回值：true=已转换为自定义实体（调用方应取消原版处理）/ false=非 C4 或非对局，不拦截
+     */
+    public static boolean tryConvertC4Drop(ServerPlayerEntity player, boolean entire) {
+        ItemStack main = player.getMainHandStack();
+        if (!main.isOf(ModItems.C4)) return false;
+        MatchSession session = MatchManager.getInstance().getPlayerSession(player.getUuid());
+        if (session == null || session.getPhase() == MatchSession.GamePhase.ENDED) return false;
+        ServerWorld world = QueueManager.getWorld();
+        if (world == null) return false;
+
+        // 生成 C4 掉落实体：眼位置出发，沿视线方向抛出（轻微上抛便于越过矮障碍），落地静止
+        C4DropEntity drop = new C4DropEntity(ModEntities.C4_DROP, world);
+        Vec3d eye = player.getEyePos();
+        drop.setPosition(eye.getX(), eye.getY() - 0.2, eye.getZ());
+        Vec3d look = player.getRotationVector();
+        drop.setVelocity(look.getX() * 0.45, look.getY() * 0.45 + 0.15, look.getZ() * 0.45);
+        drop.setMatchId(session.getSessionId());
+        world.spawnEntity(drop);
+
+        // 清空主手 C4（单枚/整组同效：C4 每回合恒 1 枚）并在扔出者为携带者时清空标记
+        main.decrement(entire ? main.getCount() : 1);
+        if (player.getUuid().equals(session.getBombCarrier())) {
+            session.setBombCarrier(null);
+        }
+        player.sendMessage(LangUtil.tr("cssf.msg.bomb.c4_thrown"), true);
+        Cssf.LOGGER.info("[CSSF - BombInteractionManager] Player {} threw C4 in match {}",
+                player.getName().getString(), session.getSessionId());
+        return true;
+    }
+
+    /**
      * 【作用】C4 掉落实体（cssf:item_c4）拾取推进：T 方在线存活玩家靠近掉落实体（1.5 格内）
      *         即获得 cssf:c4 物品（入包，满时脚下掉落）并成为炸弹携带者，实体消失；
      *         CT 方与阵亡/离线/旁观玩家靠近不拾取。战斗阶段（含回合间歇）每服务端 tick 检查。

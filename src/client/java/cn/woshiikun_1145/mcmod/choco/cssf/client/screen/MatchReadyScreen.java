@@ -5,6 +5,9 @@ import cn.woshiikun_1145.mcmod.choco.cssf.client.ui.ModernUi;
 import cn.woshiikun_1145.mcmod.choco.cssf.network.payload.MatchPayloads.MatchActionPayload;
 import cn.woshiikun_1145.mcmod.choco.cssf.network.payload.MatchPayloads.MatchReadyPayload;
 import cn.woshiikun_1145.mcmod.choco.cssf.util.LangUtil;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
@@ -14,32 +17,35 @@ import net.minecraft.text.Text;
 import org.lwjgl.glfw.GLFW;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
- * 【作用】匹配成功确认界面（弹出式，服务端三阶段流程驱动）：
- *         阶段①（step=START_VOTE）开局投票（立刻开局/稍后），投票后实时展示投票状况
- *         （同意/反对/资格人数），此时可经关闭按钮或 ESC 提前关闭弹窗（服务端照常推进）；
- *         阶段②（step=TEAM）队伍偏好（T 方 / CT 方 / 无偏好），阶段③（step=NAMETAGS）
- *         名牌显示投票（显示 / 隐藏）；每步 10 秒倒计时，超时由服务端按默认值处理
- *         （投票=反对、偏好=无偏好、名牌=弃票），客户端无需本地兜底提交。
- *         收到 step=DONE（开局已发起）时自动关闭。瞬开瞬关，不暂停游戏。
+ * 【作用】匹配成功确认界面（弹出式，服务端三阶段流程驱动，CS2 弹窗样式重设计）：
+ *         深灰圆角大面板 + 主题色标题 + 右上角 × 关闭按钮 + 已匹配玩家名单（本人主题色高亮）+
+ *         选择按钮行（开局投票=是/否/弃权；队伍偏好=T/CT/无偏好，死斗对局服务端跳过此步；
+ *         名牌投票=显示/隐藏/弃权）+ 投票状况卡片（主题色描边圆角，是/否/弃权名单实时更新）。
+ *         打开渐显放大（150ms）/ 关闭渐隐缩小（150ms 播完才真正退出）。
+ *         × / ESC 关闭为临时隐藏：服务端任何投票更新或阶段推进包都会重新弹出（修复
+ *         "关闭后不再弹出无法继续投票"问题），直到收到 DONE 流程结束才真正关闭。
+ *         每步 10 秒倒计时，超时由服务端按默认值处理（投票=反对、偏好=无偏好、名牌=弃票）。
  * 【被谁使用】ClientNetworkHandler 的 MatchReadyPayload 接收器（收到 START_VOTE/TEAM/NAMETAGS
- *           时打开/更新，收到 DONE 时关闭）。
+ *           时打开/更新，收到 DONE 时关闭）；ClientDebugCommands（match_succeeded 本地模拟）。
  */
 @Environment(EnvType.CLIENT)
 public class MatchReadyScreen extends Screen {
 
-    private static final int PANEL_W = 300;
-    private static final int PANEL_H = 170;
-
-    /** 用户主动关闭标记（静态，跨界面实例）：开局投票提交后用户经关闭按钮/ESC 关闭弹窗时置位；
-     *  置位期间服务端 TEAM/NAMETAGS 推进与投票更新不再重开弹窗（服务端按默认值推进）；
-     *  收到 DONE（流程结束/取消）时清位，恢复后续投票弹窗可正常打开。 */
-    private static boolean userClosed = false;
+    // ==================== 面板布局常量（GUI 缩放坐标） ====================
+    private static final int PANEL_W = 340;
+    private static final int PANEL_H = 196;
+    private static final int BTN_W = 88;
+    private static final int BTN_H = 24;
+    /** 弹出/退出动画时长（毫秒） */
+    private static final long ANIM_MS = 150;
 
     /** 被本界面覆盖的原有界面（打开前客户端的当前界面）：渲染时先绘制它再叠毛玻璃与弹窗，
-     *  关闭（DONE/确定后）时恢复回该界面——弹窗表现为"在原有界面之上"而非替换。 */
+     *  关闭（DONE/动画完成）时恢复回该界面——弹窗表现为"在原有界面之上"而非替换。 */
     private final Screen behind;
     /** 流程当前步骤（STEP_START_VOTE/TEAM/NAMETAGS，updateTo 可随服务端阶段推进切换） */
     private String step;
@@ -47,66 +53,131 @@ public class MatchReadyScreen extends Screen {
     private String modeName;
     /** 本步截止时间（毫秒），由服务端下发的 remainingSeconds 换算，本地按真实时间倒计时显示 */
     private long deadline;
-    /** 已提交本步选择（提交后按钮区替换为等待提示） */
+    /** 已提交本步选择（提交后按钮禁用，等待其他玩家） */
     private boolean submitted = false;
-    /** 开局投票实时票数（服务端投票更新广播推送，仅 START_VOTE 阶段有效） */
-    private int yesVotes;
-    private int noVotes;
-    private int totalVoters;
+    /** 已匹配玩家名单（解析自 playersJson，玩家行展示，本人高亮） */
+    private List<String> playerNames = List.of();
+    /** 投票状况名单（解析自 votesJson：yes/no/abstain 三组名字列表，名牌投票行标签换显示/隐藏） */
+    private final Map<String, List<String>> voteGroups = new HashMap<>();
+
+    // ==================== 动画状态 ====================
+    /** 打开动画起点（毫秒） */
+    private final long openAt = System.currentTimeMillis();
+    /** 关闭动画起点（0=未在关闭中）；播完才真正 setScreen(behind) */
+    private long closeAt = 0;
+    /** 关闭完成标记（防止重复触发 finishClose） */
+    private boolean closeFinished = false;
 
     /** 本帧按钮命中表（render 期登记，mouseClicked 命中执行动作） */
     private final List<ChoiceBtn> buttons = new ArrayList<>();
     private record ChoiceBtn(int x, int y, int w, int h, String action) {}
 
     public MatchReadyScreen(String step, String mapName, String modeName, int remainingSeconds,
-                            int yesVotes, int noVotes, int totalVoters, Screen behind) {
+                            int yesVotes, int noVotes, int totalVoters,
+                            String playersJson, String votesJson, Screen behind) {
         super(LangUtil.tr("cssf.gui.ready.title"));
         this.behind = behind;
-        applyStep(step, mapName, modeName, remainingSeconds, yesVotes, noVotes, totalVoters);
+        applyStep(step, mapName, modeName, remainingSeconds, yesVotes, noVotes, totalVoters,
+                playersJson, votesJson);
     }
 
     /**
      * 服务端阶段推进/投票更新时更新本界面状态（保持底层原有界面不变）。
-     * 同为开局投票阶段（投票更新广播）时保留已提交状态与倒计时，仅刷新实时票数。
+     * 同为开局投票阶段（投票更新广播）时保留已提交状态与倒计时，仅刷新投票状况名单
+     * （实时票数已由 votesJson 的分项名单完整表达，不再单独维护数字票数字段）。
      */
     public void updateTo(String step, String mapName, String modeName, int remainingSeconds,
-                         int yesVotes, int noVotes, int totalVoters) {
+                         int yesVotes, int noVotes, int totalVoters,
+                         String playersJson, String votesJson) {
         if (MatchReadyPayload.STEP_START_VOTE.equals(this.step)
                 && MatchReadyPayload.STEP_START_VOTE.equals(step)) {
-            this.yesVotes = yesVotes;
-            this.noVotes = noVotes;
-            this.totalVoters = totalVoters;
+            this.playerNames = parseNames(playersJson);
+            parseVotes(votesJson);
             return;
         }
-        applyStep(step, mapName, modeName, remainingSeconds, yesVotes, noVotes, totalVoters);
+        applyStep(step, mapName, modeName, remainingSeconds, yesVotes, noVotes, totalVoters,
+                playersJson, votesJson);
     }
 
     private void applyStep(String step, String mapName, String modeName, int remainingSeconds,
-                           int yesVotes, int noVotes, int totalVoters) {
+                           int yesVotes, int noVotes, int totalVoters,
+                           String playersJson, String votesJson) {
         this.step = step;
         this.mapName = mapName;
         this.modeName = modeName;
         this.deadline = System.currentTimeMillis() + Math.max(0, remainingSeconds) * 1000L;
-        this.yesVotes = yesVotes;
-        this.noVotes = noVotes;
-        this.totalVoters = totalVoters;
         this.submitted = false;
         this.buttons.clear();
+        this.playerNames = parseNames(playersJson);
+        parseVotes(votesJson);
     }
 
-    /** 本轮用户是否已主动关闭弹窗（ClientNetworkHandler 接收器判断是否重开界面）。 */
-    public static boolean isUserClosed() {
-        return userClosed;
+    /** 【作用】解析玩家名单 JSON（名字数组）；损坏时返回空列表。 */
+    private static List<String> parseNames(String json) {
+        List<String> names = new ArrayList<>();
+        if (json == null || json.isEmpty()) return names;
+        try {
+            JsonElement root = JsonParser.parseString(json);
+            if (root.isJsonArray()) {
+                for (JsonElement el : root.getAsJsonArray()) {
+                    if (el.isJsonPrimitive()) names.add(el.getAsString());
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return names;
     }
 
-    /** 清除用户关闭标记（收到 DONE 时调用，恢复后续投票弹窗可正常打开）。 */
-    public static void clearUserClosed() {
-        userClosed = false;
+    /** 【作用】解析投票状况 JSON（{"yes":[...],"no":[...],"abstain":[...]}）；损坏时保留旧值清空。 */
+    private void parseVotes(String json) {
+        voteGroups.clear();
+        for (String key : new String[]{"yes", "no", "abstain"}) {
+            voteGroups.put(key, new ArrayList<>());
+        }
+        if (json == null || json.isEmpty()) return;
+        try {
+            JsonObject o = JsonParser.parseString(json).getAsJsonObject();
+            for (String key : voteGroups.keySet()) {
+                JsonElement arr = o.get(key);
+                if (arr != null && arr.isJsonArray()) {
+                    for (JsonElement el : arr.getAsJsonArray()) {
+                        if (el.isJsonPrimitive()) voteGroups.get(key).add(el.getAsString());
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     @Override
     protected void init() {
         super.init();
+    }
+
+    /**
+     * 【作用】当前动画进度（0~1）：打开渐显放大，关闭中反向渐隐缩小；easing=easeOutCubic。
+     */
+    private float animProgress() {
+        long now = System.currentTimeMillis();
+        float t;
+        if (closeAt > 0) {
+            t = 1f - clamp01((now - closeAt) / (float) ANIM_MS);
+        } else {
+            t = clamp01((now - openAt) / (float) ANIM_MS);
+        }
+        // easeOutCubic
+        return 1f - (1f - t) * (1f - t) * (1f - t);
+    }
+
+    /** 【作用】按当前动画 alpha 系数调暗颜色（渐显/渐隐作用于面板全部元素）。 */
+    private static int withAnimAlpha(int argb, float t) {
+        int a = (int) (((argb >>> 24) & 0xFF) * t);
+        return (argb & 0xFFFFFF) | (a << 24);
+    }
+
+    /** 【作用】钳制到 [0,1]。 */
+    private static float clamp01(float v) {
+        return Math.max(0f, Math.min(1f, v));
     }
 
     @Override
@@ -120,95 +191,240 @@ public class MatchReadyScreen extends Screen {
         // 先提交批处理内容（保证 behind 界面完整落屏），模糊实时捕获当前画面（无残留）
         context.draw();
         CssfUi.drawConfiguredBlur();
+
+        float anim = animProgress();
+        // 关闭动画播完：真正退出（恢复被覆盖界面）
+        if (closeAt > 0 && anim <= 0.01f && !closeFinished) {
+            closeFinished = true;
+            close();
+            return;
+        }
+
         int px = (this.width - PANEL_W) / 2;
         int py = (this.height - PANEL_H) / 2;
-        CssfUi.drawRoundedRect(px, py, px + PANEL_W, py + PANEL_H, 10,
-                ModernUi.PANEL_BG, ModernUi.PANEL_BORDER, 1f);
 
+        // 弹出动画：面板内容绕中心缩放（0.94→1.0）+ 全元素 alpha 渐变
+        context.getMatrices().push();
+        float scale = 0.94f + 0.06f * anim;
         int cx = px + PANEL_W / 2;
-        int y = py + 16;
-        boolean voteStep = MatchReadyPayload.STEP_START_VOTE.equals(step);
-        boolean teamStep = MatchReadyPayload.STEP_TEAM.equals(step);
+        int cy = py + PANEL_H / 2;
+        context.getMatrices().translate(cx, cy, 0);
+        context.getMatrices().scale(scale, scale, 1f);
+        context.getMatrices().translate(-cx, -cy, 0);
 
-        // 标题与地图/模式
-        context.drawCenteredTextWithShadow(textRenderer,
-                LangUtil.tr(voteStep ? "cssf.gui.ready.title_vote"
-                        : teamStep ? "cssf.gui.ready.title_matched" : "cssf.gui.ready.title_settings"),
-                cx, y, ModernUi.accent());
-        y += 16;
-        if (voteStep) {
-            context.drawCenteredTextWithShadow(textRenderer,
-                    LangUtil.tr("cssf.gui.ready.map_full", mapName, modeName),
-                    cx, y, ModernUi.TEXT_SECONDARY);
-        } else {
-            context.drawCenteredTextWithShadow(textRenderer,
-                    LangUtil.tr("cssf.gui.ready.map_mode", mapName, modeName), cx, y, ModernUi.TEXT_SECONDARY);
-        }
-        y += 20;
+        int accent = ModernUi.accent();
 
-        // 问题与超时说明
-        String question = voteStep ? LangUtil.trs("cssf.gui.ready.q_vote")
-                : teamStep ? LangUtil.trs("cssf.gui.ready.q_team") : LangUtil.trs("cssf.gui.ready.q_nametags");
-        String timeoutNote = voteStep ? LangUtil.trs("cssf.gui.ready.timeout_vote")
-                : teamStep ? LangUtil.trs("cssf.gui.ready.timeout_team") : LangUtil.trs("cssf.gui.ready.timeout_nametags");
-        context.drawCenteredTextWithShadow(textRenderer, Text.literal(question), cx, y, ModernUi.TEXT_PRIMARY);
+        // 深灰圆角面板
+        CssfUi.drawRoundedRect(px, py, px + PANEL_W, py + PANEL_H, 12,
+                withAnimAlpha(ModernUi.PANEL_BG, anim), withAnimAlpha(ModernUi.PANEL_BORDER, anim), 1f);
+
+        int ix = px + 16;
+        int iw = PANEL_W - 32;
+        int y = py + 12;
+
+        // 标题（居中，主题色）
+        String title = LangUtil.trs(voteStep() ? "cssf.gui.ready.title_vote"
+                : teamStep() ? "cssf.gui.ready.title_matched" : "cssf.gui.ready.title_settings");
+        context.drawCenteredTextWithShadow(textRenderer, Text.literal(title),
+                cx, y, withAnimAlpha(accent, anim));
         y += 14;
-        context.drawCenteredTextWithShadow(textRenderer, Text.literal(timeoutNote), cx, y, ModernUi.TEXT_FADED);
-        y += 24;
 
-        // 倒计时
+        // 地图/模式（副标题）
+        if (!voteStep()) {
+            context.drawCenteredTextWithShadow(textRenderer,
+                    Text.literal(LangUtil.trs("cssf.gui.ready.map_mode", mapName, modeName)),
+                    cx, y, withAnimAlpha(ModernUi.TEXT_SECONDARY, anim));
+            y += 12;
+        }
+
+        // 问题/说明文字（居中）
+        String question = voteStep() ? LangUtil.trs("cssf.gui.ready.q_vote")
+                : teamStep() ? LangUtil.trs("cssf.gui.ready.q_team") : LangUtil.trs("cssf.gui.ready.q_nametags");
+        context.drawCenteredTextWithShadow(textRenderer, Text.literal(question), cx, y,
+                withAnimAlpha(ModernUi.TEXT_PRIMARY, anim));
+        y += 14;
+
+        // 已匹配玩家名单（本人主题色高亮）
+        String myName = client != null && client.player != null
+                ? client.player.getName().getString() : "";
+        drawPlayerLine(context, ix, iw, y, myName, anim);
+        y += 16;
+
+        // 按钮行（已提交后显示等待提示）
+        if (submitted) {
+            String waiting = LangUtil.trs("cssf.gui.ready.submitted");
+            context.drawCenteredTextWithShadow(textRenderer, Text.literal(waiting), cx, y + BTN_H / 2 - 4,
+                    withAnimAlpha(ModernUi.TEXT_SECONDARY, anim));
+        } else if (voteStep()) {
+            int totalW = BTN_W * 3 + 10 * 2;
+            int bx = cx - totalW / 2;
+            bx = drawChoiceButton(context, bx, y, BTN_W, LangUtil.trs("cssf.gui.ready.row_yes"),
+                    "YES", mouseX, mouseY, anim, true);
+            bx = drawChoiceButton(context, bx + 10, y, BTN_W, LangUtil.trs("cssf.gui.ready.row_no"),
+                    "NO", mouseX, mouseY, anim, true);
+            drawChoiceButton(context, bx + 10, y, BTN_W, LangUtil.trs("cssf.gui.ready.row_abstain"),
+                    "ABSTAIN", mouseX, mouseY, anim, true);
+        } else if (teamStep()) {
+            int bw = 76;
+            int totalW = bw * 3 + 10 * 2;
+            int bx = cx - totalW / 2;
+            bx = drawChoiceButton(context, bx, y, bw, LangUtil.trs("cssf.gui.ready.btn_t"),
+                    "T", mouseX, mouseY, anim, true);
+            bx = drawChoiceButton(context, bx + 10, y, bw, LangUtil.trs("cssf.gui.ready.btn_ct"),
+                    "CT", mouseX, mouseY, anim, true);
+            drawChoiceButton(context, bx + 10, y, bw, LangUtil.trs("cssf.gui.ready.btn_none"),
+                    "NONE", mouseX, mouseY, anim, true);
+        } else {
+            int totalW = BTN_W * 3 + 10 * 2;
+            int bx = cx - totalW / 2;
+            bx = drawChoiceButton(context, bx, y, BTN_W, LangUtil.trs("cssf.gui.ready.row_show"),
+                    "SHOW", mouseX, mouseY, anim, true);
+            bx = drawChoiceButton(context, bx + 10, y, BTN_W, LangUtil.trs("cssf.gui.ready.row_hide"),
+                    "HIDE", mouseX, mouseY, anim, true);
+            drawChoiceButton(context, bx + 10, y, BTN_W, LangUtil.trs("cssf.gui.ready.row_abstain"),
+                    "ABSTAIN", mouseX, mouseY, anim, true);
+        }
+        y += BTN_H + 8;
+
+        // 投票状况卡片（主题色描边圆角：是/否/弃权三行名单）
+        drawVoteStatusCard(context, ix, iw, y, accent, anim);
+        y += 62;
+
+        // 底部倒计时小字
         int remaining = (int) Math.max(0, (deadline - System.currentTimeMillis()) / 1000L);
         context.drawCenteredTextWithShadow(textRenderer,
-                LangUtil.tr("cssf.gui.ready.countdown", remaining), cx, y, remaining <= 3 ? ModernUi.DANGER : ModernUi.TEXT_SECONDARY);
-        y += 20;
+                LangUtil.tr("cssf.gui.ready.countdown", remaining), cx,
+                py + PANEL_H - 12,
+                remaining <= 3 ? withAnimAlpha(ModernUi.DANGER, anim) : withAnimAlpha(ModernUi.TEXT_FADED, anim));
 
-        // 按钮区（提交后显示实时投票状况/等待提示；动作在 mouseClicked 统一命中执行）
-        if (submitted) {
-            if (voteStep) {
-                // 开局投票：实时投票状况（服务端投票更新广播推送）+ 关闭按钮（投票后可提前关闭弹窗）
-                context.drawCenteredTextWithShadow(textRenderer,
-                        LangUtil.tr("cssf.gui.ready.vote_status", yesVotes, noVotes, totalVoters),
-                        cx, y + 4, ModernUi.TEXT_SECONDARY);
-                int bw = 125;
-                int bx = cx - bw / 2;
-                int by = y + 24;
-                boolean hover = ModernUi.inRect(mouseX, mouseY, bx, by, bw, 20);
-                ModernUi.accentButton(context, textRenderer, bx, by, bw, 20,
-                        LangUtil.trs("cssf.gui.ready.btn_close"), hover, false);
-                buttons.add(new ChoiceBtn(bx, by, bw, 20, "CLOSE"));
-            } else {
-                context.drawCenteredTextWithShadow(textRenderer, LangUtil.tr("cssf.gui.ready.submitted"),
-                        cx, y + 6, ModernUi.TEXT_SECONDARY);
+        // 右上角 × 关闭按钮（主题色；临时隐藏，服务端更新会重新弹出）
+        int closeX = px + PANEL_W - 20;
+        int closeY = py + 6;
+        boolean closeHover = ModernUi.inRect(mouseX, mouseY, closeX, closeY, 14, 14);
+        context.drawText(textRenderer, "✕", closeX + 3, closeY + 2,
+                withAnimAlpha(closeHover ? 0xFFFF8888 : accent, anim), true);
+        buttons.add(new ChoiceBtn(closeX, closeY, 14, 14, "CLOSE"));
+
+        context.getMatrices().pop();
+    }
+
+    /**
+     * 【作用】已匹配玩家名单行："已匹配到的玩家：p1 p2 p3"——本人名字主题色高亮（图 1），
+     *         逐名拼接着色文本；宽度超限整行截断。
+     * 【被谁使用】render。仅客户端。
+     * 参数：context 绘制上下文；x 行左缘；w 行可用宽；y 行顶；myName 本机玩家名；anim 动画 alpha
+     * 返回值：无
+     */
+    private void drawPlayerLine(DrawContext context, int x, int w, int y, String myName, float anim) {
+        StringBuilder line = new StringBuilder(LangUtil.trs("cssf.gui.ready.players_label"));
+        int drawn = textRenderer.getWidth(line.toString());
+        int accent = ModernUi.accent();
+        // 名单部分逐名绘制（便于本人高亮），超宽即停
+        int cursorX = x + drawn;
+        String label = line.toString();
+        context.drawText(textRenderer, label, x, y, withAnimAlpha(ModernUi.TEXT_SECONDARY, anim), true);
+        boolean truncated = false;
+        for (int i = 0; i < playerNames.size(); i++) {
+            String name = playerNames.get(i);
+            int nameW = textRenderer.getWidth(name) + 6;
+            if (cursorX + nameW > x + w) {
+                truncated = true;
+                break;
             }
-        } else if (voteStep) {
-            int bw = 125;
-            int gap = 10;
-            int rowX = cx - (bw * 2 + gap) / 2;
-            rowX = choiceButton(context, rowX, y, bw, LangUtil.trs("cssf.gui.ready.btn_yes"), "YES", mouseX, mouseY);
-            choiceButton(context, rowX + gap, y, bw, LangUtil.trs("cssf.gui.ready.btn_no"), "NO", mouseX, mouseY);
-        } else if (teamStep) {
-            int bw = 80;
-            int gap = 10;
-            int rowX = cx - (bw * 3 + gap * 2) / 2;
-            rowX = choiceButton(context, rowX, y, bw, LangUtil.trs("cssf.gui.ready.btn_t"), "T", mouseX, mouseY);
-            rowX = choiceButton(context, rowX + gap, y, bw, LangUtil.trs("cssf.gui.ready.btn_ct"), "CT", mouseX, mouseY);
-            choiceButton(context, rowX + gap, y, bw, LangUtil.trs("cssf.gui.ready.btn_none"), "NONE", mouseX, mouseY);
-        } else {
-            int bw = 125;
-            int gap = 10;
-            int rowX = cx - (bw * 2 + gap) / 2;
-            rowX = choiceButton(context, rowX, y, bw, LangUtil.trs("cssf.gui.ready.btn_show"), "SHOW", mouseX, mouseY);
-            choiceButton(context, rowX + gap, y, bw, LangUtil.trs("cssf.gui.ready.btn_hide"), "HIDE", mouseX, mouseY);
+            int color = name.equals(myName) ? accent : ModernUi.TEXT_PRIMARY;
+            context.drawText(textRenderer, name, cursorX, y, withAnimAlpha(color, anim), true);
+            cursorX += nameW;
+        }
+        if (truncated) {
+            String ellipsis = "…";
+            context.drawText(textRenderer, ellipsis, Math.min(cursorX, x + w - 6), y,
+                    withAnimAlpha(ModernUi.TEXT_FADED, anim), true);
         }
     }
 
-    /** 绘制一个选择按钮并登记命中矩形；返回按钮右缘 X（供排布）。 */
-    private int choiceButton(DrawContext context, int x, int y, int w, String label,
-                             String action, int mouseX, int mouseY) {
-        boolean hover = ModernUi.inRect(mouseX, mouseY, x, y, w, 22);
-        ModernUi.accentButton(context, textRenderer, x, y, w, 22, label, hover, false);
-        buttons.add(new ChoiceBtn((int) x, (int) y, w, 22, action));
-        return (int) x + w;
+    /**
+     * 【作用】选择按钮绘制（主题色填充方角，悬停提亮；图 1 样式）：命中矩形登记到 buttons。
+     * 【被谁使用】render（按钮行）。仅客户端。
+     * 参数：context 绘制上下文；x/y/w 几何；label 按钮文字；action 动作串；mouseX/mouseY 鼠标；
+     *       anim 动画 alpha；enabled 是否可点（已提交后仅 CLOSE 可点）
+     * 返回值：按钮右缘 X（供排布）
+     */
+    private int drawChoiceButton(DrawContext context, int x, int y, int w, String label,
+                                 String action, int mouseX, int mouseY, float anim, boolean enabled) {
+        boolean hover = enabled && ModernUi.inRect(mouseX, mouseY, x, y, w, BTN_H);
+        int fill = hover ? ModernUi.BTN_BG_HOVER : ModernUi.accent();
+        context.fill(x, y, x + w, y + BTN_H, withAnimAlpha(fill, anim));
+        context.drawBorder(x, y, w, BTN_H, withAnimAlpha(ModernUi.PANEL_BORDER, anim));
+        int textX = x + (w - textRenderer.getWidth(Text.literal(label))) / 2;
+        context.drawText(textRenderer, label, textX, y + BTN_H / 2 - 4,
+                withAnimAlpha(0xFFFFFFFF, anim), false);
+        buttons.add(new ChoiceBtn(x, y, w, BTN_H, action));
+        return x + w;
+    }
+
+    /**
+     * 【作用】投票状况卡片（主题色描边圆角）：标题居中 + 三行名单（是/否/弃权；名牌投票
+     *         显示/隐藏/弃权），每行行首标签 + 冒号 + 名单拼接，超宽截断。
+     * 【被谁使用】render。仅客户端。
+     * 参数：context 绘制上下文；x/w 卡片左缘与宽；y 卡片顶；accent 主题色；anim 动画 alpha
+     * 返回值：无
+     */
+    private void drawVoteStatusCard(DrawContext context, int x, int w, int y, int accent, float anim) {
+        CssfUi.drawRoundedRect(x, y, x + w, y + 58, 8,
+                withAnimAlpha(0x66000000, anim), withAnimAlpha(accent, anim), 1f);
+        context.drawCenteredTextWithShadow(textRenderer, Text.literal(LangUtil.trs("cssf.gui.ready.vote_panel_title")),
+                x + w / 2, y + 4, withAnimAlpha(accent, anim));
+        String yesLabel = voteStep() ? LangUtil.trs("cssf.gui.ready.row_yes")
+                : teamStep() ? LangUtil.trs("cssf.gui.ready.btn_t")
+                : LangUtil.trs("cssf.gui.ready.row_show");
+        String noLabel = voteStep() ? LangUtil.trs("cssf.gui.ready.row_no")
+                : teamStep() ? LangUtil.trs("cssf.gui.ready.btn_ct")
+                : LangUtil.trs("cssf.gui.ready.row_hide");
+        drawVoteRow(context, x + 8, w - 16, y + 18, yesLabel, voteGroups.get("yes"), anim);
+        drawVoteRow(context, x + 8, w - 16, y + 30, noLabel, voteGroups.get("no"), anim);
+        drawVoteRow(context, x + 8, w - 16, y + 42, LangUtil.trs("cssf.gui.ready.row_abstain"),
+                voteGroups.get("abstain"), anim);
+    }
+
+    /**
+     * 【作用】投票状况单行：行首标签主题色 + 名单白字拼接，超宽以 … 截断。
+     * 【被谁使用】drawVoteStatusCard。仅客户端。
+     * 参数：context 绘制上下文；x 行左缘；w 行可用宽；y 行顶；label 行首标签；names 名单；anim 动画 alpha
+     * 返回值：无
+     */
+    private void drawVoteRow(DrawContext context, int x, int w, int y, String label, List<String> names, float anim) {
+        String joined = String.join(" ", names);
+        String prefix = label + "：";
+        int prefixW = textRenderer.getWidth(prefix);
+        context.drawText(textRenderer, prefix, x, y, withAnimAlpha(ModernUi.accent(), anim), true);
+        int avail = w - prefixW;
+        String shown = joined;
+        if (textRenderer.getWidth(joined) > avail && avail > 8) {
+            shown = trimToWidth(joined, avail - 6) + "…";
+        }
+        if (!shown.isEmpty()) {
+            context.drawText(textRenderer, shown, x + prefixW, y, withAnimAlpha(ModernUi.TEXT_PRIMARY, anim), true);
+        }
+    }
+
+    /** 【作用】按像素宽截断字符串（保留能完整显示的最长前缀）。 */
+    private String trimToWidth(String text, int maxWidth) {
+        if (maxWidth <= 0) return "";
+        int end = text.length();
+        while (end > 0 && textRenderer.getWidth(text.substring(0, end)) > maxWidth) {
+            end--;
+        }
+        return text.substring(0, end);
+    }
+
+    /** 【作用】当前步骤是否为开局投票。 */
+    private boolean voteStep() {
+        return MatchReadyPayload.STEP_START_VOTE.equals(step);
+    }
+
+    /** 【作用】当前步骤是否为队伍偏好。 */
+    private boolean teamStep() {
+        return MatchReadyPayload.STEP_TEAM.equals(step);
     }
 
     @Override
@@ -216,17 +432,17 @@ public class MatchReadyScreen extends Screen {
         if (button == 0) {
             for (ChoiceBtn b : buttons) {
                 if (ModernUi.inRect(mouseX, mouseY, b.x(), b.y(), b.w(), b.h())) {
-                    // 关闭按钮（投票提交后的提前关闭）：本地直接关闭，不发回包
+                    // × 关闭按钮：临时隐藏（动画退出，不发回包；服务端更新会重新弹出）
                     if ("CLOSE".equals(b.action())) {
-                        closeByUser();
+                        beginClose();
                         return true;
                     }
                     if (!submitted) {
-                        // 按步骤路由回包动作：开局投票 / 队伍偏好 / 名牌投票
+                        // 按步骤路由回包动作：开局投票（YES/NO/ABSTAIN）/ 队伍偏好 / 名牌投票
                         MatchActionPayload.ActionType action;
-                        if (MatchReadyPayload.STEP_START_VOTE.equals(step)) {
+                        if (voteStep()) {
                             action = MatchActionPayload.ActionType.MATCH_READY_START_VOTE;
-                        } else if (MatchReadyPayload.STEP_TEAM.equals(step)) {
+                        } else if (teamStep()) {
                             action = MatchActionPayload.ActionType.MATCH_READY_TEAM;
                         } else {
                             action = MatchActionPayload.ActionType.MATCH_READY_VOTE;
@@ -248,23 +464,30 @@ public class MatchReadyScreen extends Screen {
         // 留空
     }
 
-    // 已提交本步选择时 ESC 允许关闭弹窗（服务端照常推进）；其余按键吞掉（流程由服务端超时推进）
+    // ESC 允许随时关闭弹窗（临时隐藏，服务端照常推进；更新包会重新弹出）
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
-        if (submitted && keyCode == GLFW.GLFW_KEY_ESCAPE) {
-            closeByUser();
+        if (keyCode == GLFW.GLFW_KEY_ESCAPE) {
+            beginClose();
             return true;
         }
         return true;
     }
 
-    /** 用户主动关闭弹窗（关闭按钮/ESC）：置位跨实例标记（服务端推进期间不再重开），恢复被覆盖界面。 */
-    private void closeByUser() {
-        userClosed = true;
-        close();
+    /**
+     * 【作用】开始关闭动画（×/ESC 触发）：置关闭起点，render 在动画播完后真正退出。
+     *         不再置任何"已关闭"标记——服务端投票更新/阶段推进包仍会重新弹出本界面。
+     * 【被谁使用】mouseClicked（CLOSE）、keyPressed（ESC）。仅客户端。
+     * 参数：无
+     * 返回值：无
+     */
+    private void beginClose() {
+        if (closeAt == 0) {
+            closeAt = System.currentTimeMillis();
+        }
     }
 
-    /** 流程结束（DONE）或外部要求时关闭：恢复回被覆盖的原有界面（无则退出到游戏）。 */
+    /** 流程结束（DONE）或动画完成时关闭：恢复回被覆盖的原有界面（无则退出到游戏）。 */
     @Override
     public void close() {
         if (this.client != null) {

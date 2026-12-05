@@ -77,7 +77,11 @@ public class CssfClient implements ClientModInitializer {
 
         ClientNetworkHandler.register();
         registerKeyBindings();
+        // 【作用】客户端本地调试命令（/cssf debug 纯客户端演示分支：保护模式测试/HUD 演示开关/流程模拟）
+        cn.woshiikun_1145.mcmod.choco.cssf.client.command.ClientDebugCommands.register();
         HudOverlay.init();
+        // 【作用】客户端移动输入冻结（准备阶段/暂停中清空移动输入，替代旧药水冻结方案）
+        cn.woshiikun_1145.mcmod.choco.cssf.client.core.ClientInputFreezer.register();
         // 投票 HUD 渲染（CS2 风格左侧滑入投票面板：开局/踢人/加时/名牌投票状态堆叠显示）
         cn.woshiikun_1145.mcmod.choco.cssf.client.hud.VoteHudOverlay.init();
         // Toast 提示栏 HUD 渲染（游戏内屏幕右上）：主菜单/商店/配置界面打开时由界面自身渲染

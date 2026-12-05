@@ -34,7 +34,7 @@ import java.util.UUID;
  * 【被谁使用】QueueManager（地图队列人满时 start、每秒 tick、开局时 startMatchFromQueue、
  *           dissolveQueuesForMap 时 cancelByMap）；QuickMatchEngine（hasFlowForAny 判定、
  *           joinOrStartForMap 发起/并入）；NetworkHandler（MATCH_READY_START_VOTE/TEAM/VOTE
- *           回包）；ModCommands（hud_test match_succeeded 调试模拟 startDebugFlow）；仅服务端。
+ *           回包）；仅服务端。
  */
 public class MatchStartFlow {
 
@@ -63,12 +63,10 @@ public class MatchStartFlow {
         final String key;
         final String mapId;
         final String mode;
-        /** 地图显示名（快速匹配/调试流程无具体地图配置时由外部传入展示名） */
+        /** 地图显示名（快速匹配无具体地图配置时由外部传入展示名） */
         final String mapDisplay;
         final List<UUID> players;
         final Set<UUID> onlineAtStart;
-        /** 调试流程：结算只播报不真正开局 */
-        final boolean debug;
         int phase = PHASE_VOTE;
         long deadlineMillis;
         /** 阶段①开局投票（true=同意 / false=反对；缺省=反对） */
@@ -78,15 +76,13 @@ public class MatchStartFlow {
         /** 阶段③名牌投票（true=显示 / false=隐藏；缺省=弃票不计数） */
         final Map<UUID, Boolean> nameVotes = new HashMap<>();
 
-        Flow(String key, String mapId, String mode, String mapDisplay,
-             List<UUID> players, boolean debug) {
+        Flow(String key, String mapId, String mode, String mapDisplay, List<UUID> players) {
             this.key = key;
             this.mapId = mapId;
             this.mode = mode;
             this.mapDisplay = mapDisplay;
             this.players = players;
             this.onlineAtStart = new HashSet<>(players);
-            this.debug = debug;
         }
     }
 
@@ -120,7 +116,7 @@ public class MatchStartFlow {
         if (online.isEmpty()) return;
 
         String display = config != null ? config.getDisplayName() : LangUtil.trs("cssf.msg.flow.quick_match_name");
-        Flow flow = new Flow(key, mapId, mode, display, online, false);
+        Flow flow = new Flow(key, mapId, mode, display, online);
         flow.deadlineMillis = System.currentTimeMillis() + STEP_SECONDS * 1000L;
         flows.put(key, flow);
         broadcast(flow, phasePayload(flow, STEP_SECONDS));
@@ -159,7 +155,7 @@ public class MatchStartFlow {
      */
     private void concludeVote(Flow flow, boolean allVoted) {
         int yes = countYes(flow.startVotes);
-        int no = flow.startVotes.size() - yes;
+        int no = countNo(flow.startVotes);
         boolean passed;
         if (flow.onlineAtStart.size() == 1) {
             passed = allVoted && yes >= 1;
@@ -172,7 +168,7 @@ public class MatchStartFlow {
             flows.remove(flow.key);
             // 流程终止必须广播 STEP_DONE：客户端确认界面仅在收到 DONE 时关闭，
             // 否则投票失败后界面永久停留（卡死无法退出）
-            broadcast(flow, new MatchReadyPayload(MatchReadyPayload.STEP_DONE, "", "", 0, 0, 0, 0));
+            broadcast(flow, new MatchReadyPayload(MatchReadyPayload.STEP_DONE, "", "", 0, 0, 0, 0, "", ""));
             // 记录本模式投票未通过时间：10 秒冷却期内不重新发起（防每秒重复投票刷屏）
             modeVoteFailTime.put(flow.mode, System.currentTimeMillis());
             chatAll(flow, LangUtil.trs("cssf.msg.flow.start_vote_failed"));
@@ -180,8 +176,6 @@ public class MatchStartFlow {
                     flow.key, yes, no);
             return;
         }
-        flow.phase = PHASE_TEAM;
-        flow.deadlineMillis = System.currentTimeMillis() + STEP_SECONDS * 1000L;
         // 匹配成功播报（聊天栏，逐玩家自己的名字）
         for (UUID uuid : flow.players) {
             ServerPlayerEntity player = getPlayer(uuid);
@@ -189,9 +183,15 @@ public class MatchStartFlow {
                 player.sendMessage(LangUtil.tr("cssf.msg.flow.match_success", player.getName().getString()), false);
             }
         }
+        // 【修改】死斗等非爆破图没有 T/CT 阵营（队伍偏好无意义，且客户端此前会错误显示 CT/T 选项）：
+        //         跳过阶段②直接进入名牌投票；爆破图进入阶段②
+        MapConfig flowMap = ConfigManager.getInstance().getMap(flow.mapId);
+        boolean bombFlow = flowMap != null && flowMap.isBombMap();
+        flow.phase = bombFlow ? PHASE_TEAM : PHASE_NAMETAGS;
+        flow.deadlineMillis = System.currentTimeMillis() + STEP_SECONDS * 1000L;
         broadcast(flow, phasePayload(flow, STEP_SECONDS));
-        Cssf.LOGGER.info("[CSSF - MatchStartFlow] Start vote for queue {} PASSED ({} yes / {} no), entering team-preference phase",
-                flow.key, yes, no);
+        Cssf.LOGGER.info("[CSSF - MatchStartFlow] Start vote for queue {} PASSED ({} yes / {} no), entering {} phase",
+                flow.key, yes, no, bombFlow ? "team-preference" : "name-tag (skipped team for non-bomb)");
     }
 
     /** 阶段②结算：未响应者按无偏好；进入阶段③（名牌投票，10 秒）。 */
@@ -214,13 +214,8 @@ public class MatchStartFlow {
         }
         Boolean nameTagsShow = show > hide;
         Map<UUID, String> prefs = new HashMap<>(flow.teamPrefs);
-        broadcast(flow, new MatchReadyPayload(MatchReadyPayload.STEP_DONE, "", "", 0, 0, 0, 0));
+        broadcast(flow, new MatchReadyPayload(MatchReadyPayload.STEP_DONE, "", "", 0, 0, 0, 0, "", ""));
 
-        if (flow.debug) {
-            // 调试流程：只播报不真正开局
-            chatAll(flow, LangUtil.trs("cssf.msg.flow.debug_nametags_settled", show, hide));
-            return;
-        }
         QueueManager.getInstance().startMatchFromQueue(flow.mapId, flow.mode, flow.players, prefs, nameTagsShow);
         Cssf.LOGGER.info("[CSSF - MatchStartFlow] Flow concluded for queue {}: prefs={}", flow.key, prefs.size());
     }
@@ -288,23 +283,68 @@ public class MatchStartFlow {
     }
 
     /**
-     * 按流程当前阶段构造推送载荷：阶段①携带实时票数（同意/反对/资格人数），其余阶段票数为 0。
+     * 按流程当前阶段构造推送载荷：阶段①携带实时票数与投票状况名单 JSON，其余阶段票数为 0；
+     * 全部阶段携带已匹配玩家名单（弹窗玩家行展示，本人高亮由客户端按名字比对）。
      * 【被谁使用】start/joinOrStartForMap/concludeVote/advanceToNameTags/handleStartVote。仅服务端。
      */
     private MatchReadyPayload phasePayload(Flow flow, int remainingSeconds) {
+        String playersJson = buildPlayersJson(flow);
         if (flow.phase == PHASE_VOTE) {
             int yes = countYes(flow.startVotes);
-            int no = flow.startVotes.size() - yes;
+            int no = countNo(flow.startVotes);
             return new MatchReadyPayload(MatchReadyPayload.STEP_START_VOTE,
                     flow.mapDisplay, QueueManager.modeDisplayName(flow.mode), remainingSeconds,
-                    yes, no, flow.onlineAtStart.size());
+                    yes, no, flow.onlineAtStart.size(), playersJson, buildVotesJson(flow.startVotes));
         }
         if (flow.phase == PHASE_TEAM) {
             return new MatchReadyPayload(MatchReadyPayload.STEP_TEAM,
-                    flow.mapDisplay, QueueManager.modeDisplayName(flow.mode), remainingSeconds, 0, 0, 0);
+                    flow.mapDisplay, QueueManager.modeDisplayName(flow.mode), remainingSeconds, 0, 0, 0,
+                    playersJson, "");
         }
         return new MatchReadyPayload(MatchReadyPayload.STEP_NAMETAGS,
-                flow.mapDisplay, QueueManager.modeDisplayName(flow.mode), remainingSeconds, 0, 0, 0);
+                flow.mapDisplay, QueueManager.modeDisplayName(flow.mode), remainingSeconds, 0, 0, 0,
+                playersJson, buildVotesJson(flow.nameVotes));
+    }
+
+    /**
+     * 【作用】构建已匹配玩家名单 JSON（名字数组）：流程全体成员（在线取实时名，离线跳过）。
+     * 【被谁使用】phasePayload。仅服务端。
+     * 参数：flow 开局流程
+     * 返回值：紧凑 JSON 数组字符串
+     */
+    private String buildPlayersJson(Flow flow) {
+        com.google.gson.JsonArray arr = new com.google.gson.JsonArray();
+        for (UUID uuid : flow.players) {
+            ServerPlayerEntity player = getPlayer(uuid);
+            if (player != null) arr.add(player.getName().getString());
+        }
+        return arr.toString();
+    }
+
+    /**
+     * 【作用】构建投票状况名单 JSON：{"yes":["p1"],"no":["p2"],"abstain":["p3"]}——
+     *         开局投票 yes/no=同意/反对、abstain=弃权；名牌投票 yes=显示、no=隐藏（客户端按步骤换行标签）。
+     * 【被谁使用】phasePayload（阶段①/③）。仅服务端。
+     * 参数：votes 投票记录（值 true/false/null=弃权）
+     * 返回值：紧凑 JSON 对象字符串
+     */
+    private String buildVotesJson(Map<UUID, Boolean> votes) {
+        com.google.gson.JsonObject o = new com.google.gson.JsonObject();
+        com.google.gson.JsonArray yes = new com.google.gson.JsonArray();
+        com.google.gson.JsonArray no = new com.google.gson.JsonArray();
+        com.google.gson.JsonArray abstain = new com.google.gson.JsonArray();
+        for (Map.Entry<UUID, Boolean> e : votes.entrySet()) {
+            ServerPlayerEntity player = getPlayer(e.getKey());
+            String name = player != null ? player.getName().getString() : e.getKey().toString().substring(0, 8);
+            Boolean v = e.getValue();
+            if (v == null) abstain.add(name);
+            else if (v) yes.add(name);
+            else no.add(name);
+        }
+        o.add("yes", yes);
+        o.add("no", no);
+        o.add("abstain", abstain);
+        return o.toString();
     }
 
     /** 计算流程当前步骤剩余秒数（向上保底 0）。 */
@@ -315,21 +355,27 @@ public class MatchStartFlow {
     // ==================== 玩家回包 ====================
 
     /**
-     * 【作用】阶段①回包：开局投票（target="YES"/"NO"）。记录成功后向流程全体广播
-     *         携带实时票数的投票状况更新（同意/反对/资格人数 + 剩余秒数）。
+     * 【作用】阶段①回包：开局投票（target="YES"/"NO"/"ABSTAIN"——ABSTAIN=弃权，
+     *         记录为 null 不计入同意/反对但占用响应名额）。记录成功后向流程全体广播
+     *         携带实时票数与投票状况名单的更新（投票后弹窗实时展示）。
      * 【被谁使用】NetworkHandler MATCH_READY_START_VOTE 分支。仅服务端。
      */
     public void handleStartVote(ServerPlayerEntity player, String target) {
         Flow flow = flowOf(player);
         if (flow == null || flow.phase != PHASE_VOTE) return;
-        boolean agree = "YES".equalsIgnoreCase(target == null ? "" : target);
-        if (flow.startVotes.putIfAbsent(player.getUuid(), agree) != null) {
+        String t = target == null ? "" : target;
+        Boolean agree = "YES".equalsIgnoreCase(t) ? Boolean.TRUE
+                : "NO".equalsIgnoreCase(t) ? Boolean.FALSE
+                : "ABSTAIN".equalsIgnoreCase(t) ? null : Boolean.FALSE;
+        if (flow.startVotes.containsKey(player.getUuid())) {
             player.sendMessage(LangUtil.tr("cssf.msg.flow.already_voted"), false);
             return;
         }
+        flow.startVotes.put(player.getUuid(), agree);
         player.sendMessage(LangUtil.tr("cssf.msg.flow.start_vote_recorded",
-                agree ? LangUtil.trs("cssf.msg.flow.vote_now") : LangUtil.trs("cssf.msg.flow.vote_later")), false);
-        // 投票实时状况：向流程全体推送更新后的票数（投票后弹窗实时展示）
+                agree == null ? LangUtil.trs("cssf.msg.flow.vote_abstain")
+                        : agree ? LangUtil.trs("cssf.msg.flow.vote_now") : LangUtil.trs("cssf.msg.flow.vote_later")), false);
+        // 投票实时状况：向流程全体推送更新后的票数与名单（投票后弹窗实时展示）
         broadcast(flow, phasePayload(flow, remainingSecondsOf(flow)));
     }
 
@@ -357,19 +403,25 @@ public class MatchStartFlow {
     }
 
     /**
-     * 【作用】阶段③回包：名牌投票（target="SHOW"/"HIDE"；不回包 = 弃票）。
+     * 【作用】阶段③回包：名牌投票（target="SHOW"/"HIDE"/"ABSTAIN"；不回包 = 弃票）。
+     *         ABSTAIN=显式弃权，计入已响应名额但不计入显示/隐藏票数。
      * 【被谁使用】NetworkHandler MATCH_READY_VOTE 分支。仅服务端。
      */
     public void handleVote(ServerPlayerEntity player, String target) {
         Flow flow = flowOf(player);
         if (flow == null || flow.phase != PHASE_NAMETAGS) return;
-        boolean show = "SHOW".equalsIgnoreCase(target == null ? "" : target);
-        if (flow.nameVotes.putIfAbsent(player.getUuid(), show) != null) {
+        String t = target == null ? "" : target;
+        Boolean show = "SHOW".equalsIgnoreCase(t) ? Boolean.TRUE
+                : "HIDE".equalsIgnoreCase(t) ? Boolean.FALSE
+                : "ABSTAIN".equalsIgnoreCase(t) ? null : Boolean.FALSE;
+        if (flow.nameVotes.containsKey(player.getUuid())) {
             player.sendMessage(LangUtil.tr("cssf.msg.flow.already_voted"), false);
             return;
         }
+        flow.nameVotes.put(player.getUuid(), show);
         player.sendMessage(LangUtil.tr("cssf.msg.flow.nametags_recorded",
-                show ? LangUtil.trs("cssf.msg.flow.nametags_show_opt") : LangUtil.trs("cssf.msg.flow.nametags_hide_opt")), false);
+                show == null ? LangUtil.trs("cssf.msg.flow.vote_abstain")
+                        : show ? LangUtil.trs("cssf.msg.flow.nametags_show_opt") : LangUtil.trs("cssf.msg.flow.nametags_hide_opt")), false);
     }
 
     /** 玩家所在的进行中流程（不在任何流程返回 null）。 */
@@ -378,28 +430,6 @@ public class MatchStartFlow {
             if (flow.onlineAtStart.contains(player.getUuid())) return flow;
         }
         return null;
-    }
-
-    // ==================== 调试模拟 ====================
-
-    /**
-     * 【作用】调试模拟匹配成功流程（/cssf debug hud_test match_succeeded）：对执行者单人
-     *         直接进入阶段②队伍偏好 → 阶段③名牌投票 → 结算只播报不真正开局
-     *         （跳过开局投票阶段，模拟"匹配成功后的界面一直到加入对局"）。
-     * 【被谁使用】ModCommands debug hud_test match_succeeded。仅服务端。
-     */
-    public void startDebugFlow(ServerPlayerEntity player) {
-        String key = "debug@" + player.getUuid();
-        flows.remove(key);
-        Flow flow = new Flow(key, "debug", QueueManager.MODE_COMPETITIVE,
-                LangUtil.trs("cssf.msg.flow.debug_map_name"), List.of(player.getUuid()), true);
-        flow.phase = PHASE_TEAM;
-        flow.deadlineMillis = System.currentTimeMillis() + STEP_SECONDS * 1000L;
-        flows.put(key, flow);
-        player.sendMessage(LangUtil.tr("cssf.msg.flow.debug_start"), false);
-        player.sendMessage(LangUtil.tr("cssf.msg.flow.match_success", player.getName().getString()), false);
-        NetworkHandler.sendMatchReady(player, new MatchReadyPayload(MatchReadyPayload.STEP_TEAM,
-                flow.mapDisplay, QueueManager.modeDisplayName(flow.mode), STEP_SECONDS, 0, 0, 0));
     }
 
     // ==================== 清理与工具 ====================
@@ -413,7 +443,7 @@ public class MatchStartFlow {
         flows.keySet().removeIf(key -> {
             Flow flow = flows.get(key);
             if (flow == null || !flow.mapId.equals(mapId)) return false;
-            broadcast(flow, new MatchReadyPayload(MatchReadyPayload.STEP_DONE, "", "", 0, 0, 0, 0));
+            broadcast(flow, new MatchReadyPayload(MatchReadyPayload.STEP_DONE, "", "", 0, 0, 0, 0, "", ""));
             return true;
         });
     }
@@ -425,6 +455,15 @@ public class MatchStartFlow {
             if (v != null && v) yes++;
         }
         return yes;
+    }
+
+    /** 统计反对票数（null=弃权不计；与 countYes 对称，弃权不参与多数判定）。 */
+    private static int countNo(Map<UUID, Boolean> votes) {
+        int no = 0;
+        for (Boolean v : votes.values()) {
+            if (v != null && !v) no++;
+        }
+        return no;
     }
 
     /** 向流程全体在线玩家推送匹配成功流程包。 */

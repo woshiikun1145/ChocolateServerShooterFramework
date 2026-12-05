@@ -182,6 +182,27 @@ public class MatchSession {
     public int getBlueKills() { return blueKills; }
     public int getRemainingSeconds() { return remainingSeconds; }
     public GamePhase getPhase() { return phase; }
+
+    /*
+    【作用】派生比赛阶段序号（阶段三状态，服务暂停投票等按阶段区分的逻辑）：
+            1 = 准备时间（爆破冻结阶段 / 死斗开局准备期，phase=PREPARING）；
+            2 = 正在进行（phase=FIGHTING 且非回合间隙）；
+            3 = 回合间隙（仅爆破：本回合已分胜负、下一回合未开，roundEndCounter>0）；
+            0 = 其他（IDLE / ENDED，不参与暂停时机判定）。
+            爆破的回合间隙不走 GamePhase 枚举（回合结束仅置 roundEndCounter，phase 保持 FIGHTING），
+            故以派生方法统一暴露，避免新增枚举值波及全工程 switch 穷尽性。
+    【被谁使用】PauseManager（暂停投票通过时判定立刻暂停/下回合暂停）、ModCommands（状态查询）。
+    参数：无
+    返回值：阶段序号（1/2/3，其他状态为 0）
+    */
+    public int getStage() {
+        if (isBombMode() && roundEndCounter > 0) return 3;
+        return switch (phase) {
+            case PREPARING -> 1;
+            case FIGHTING -> 2;
+            default -> 0;
+        };
+    }
     public int getPrepCounter() { return prepCounter; }
     public boolean isCompetitive() { return isCompetitive; }
     public long getStartTime() { return startTime; }
@@ -327,6 +348,17 @@ public class MatchSession {
     /** 【作用】读取缓存的玩家名（未缓存返回 null，调用方自行回退）。HUD 花名册构建读取。 */
     public String getPlayerName(UUID playerUuid) {
         return playerNames.get(playerUuid);
+    }
+
+    /**
+     * 【作用】读取缓存的玩家名，未缓存时回退"未知玩家"占位文案（getPlayerName 的非 null 便捷版）。
+     * 【被谁使用】PauseManager.tickDisconnectTimeout（超时减员播报）、MatchManager.buildRosterJson（花名册构建）。仅服务端。
+     * 参数：playerUuid 玩家 UUID
+     * 返回值：玩家名（永不返回 null）
+     */
+    public String getPlayerNameOrDefault(UUID playerUuid) {
+        String name = playerNames.get(playerUuid);
+        return name != null ? name : LangUtil.trs("cssf.msg.match.unknown_player");
     }
 
     /** 【作用】对局已进行的毫秒数（距创建时刻）。 */
@@ -626,6 +658,55 @@ public class MatchSession {
         nameTagsVoted.clear();
         nameTagsVoteChoices.clear();
         hideNameTags = true;
+    }
+
+    // ==================== 暂停状态访问器 ====================
+
+    public PauseReason getPauseReason() { return pauseReason; }
+    public void setPauseReason(PauseReason reason) { this.pauseReason = reason; }
+    /** 【作用】是否处于暂停中（原因非 NONE）。 */
+    public boolean isPaused() { return pauseReason != PauseReason.NONE; }
+    public int getPauseRemainingSeconds() { return pauseRemainingSeconds; }
+    public void setPauseRemainingSeconds(int seconds) { this.pauseRemainingSeconds = seconds; }
+    /** 【作用】暂停是否不限时（管理员强制暂停，HUD 时间位显示 --:--）。 */
+    public boolean isPauseUnlimited() { return pauseRemainingSeconds < 0; }
+    public long getPauseStartMillis() { return pauseStartMillis; }
+    public void setPauseStartMillis(long millis) { this.pauseStartMillis = millis; }
+    public boolean isPausePending() { return pausePending; }
+    public void setPausePending(boolean pending) { this.pausePending = pending; }
+    public int getPauseTeam() { return pauseTeam; }
+    public void setPauseTeam(int team) { this.pauseTeam = team; }
+
+    /** 【作用】读取指定队伍（1=红 2=蓝）已消耗的暂停次数（无记录为 0）。 */
+    public int getPauseUsedCount(int team) {
+        return pauseUsedByTeam.getOrDefault(team, 0);
+    }
+
+    /** 【作用】累加指定队伍的暂停消耗次数（暂停投票发起成功时调用）。 */
+    public void addPauseUsedCount(int team) {
+        pauseUsedByTeam.merge(team, 1, Integer::sum);
+    }
+
+    // ==================== 暂停状态（投票暂停 / 管理员强制暂停 / 断线自动暂停共用） ====================
+    // 暂停原因（NONE=未暂停；VOTE=暂停投票通过；FORCE=管理员 /cssf match pause 强制；DISCONNECT=准备期整队离线自动）
+    private PauseReason pauseReason = PauseReason.NONE;
+    // 暂停剩余秒数（倒计时恢复；-1 = 不限时，仅管理员强制暂停使用，HUD 时间位显示 --:--）
+    private int pauseRemainingSeconds = 0;
+    // 暂停发起时刻（毫秒）：恢复时用于把 reconnectDeadlines 宽限截止延后暂停时长（宽限期不被暂停吃掉）
+    private long pauseStartMillis = 0;
+    // 【爆破】暂停投票在阶段 2/3 通过时的挂起标记：本回合/间隙结束后、下一回合冻结阶段开始时自动进入暂停
+    private boolean pausePending = false;
+    // 断线自动暂停的触发队伍（1=红 2=蓝；该队超时未重连 → 判负结束；其他原因/无触发队为 0）
+    private int pauseTeam = 0;
+    // 各队已消耗的暂停次数（1=红队 2=蓝队；每队每场限 3 次，发起投票即消耗）
+    private final java.util.Map<Integer, Integer> pauseUsedByTeam = new java.util.HashMap<>();
+
+    /** 暂停原因枚举（嵌套 MatchSession，与 GamePhase 同风格）。 */
+    public enum PauseReason {
+        NONE,
+        VOTE,
+        FORCE,
+        DISCONNECT
     }
 
     // 对局阶段：准备 → 战斗 → 结束（IDLE 为占位初始态）

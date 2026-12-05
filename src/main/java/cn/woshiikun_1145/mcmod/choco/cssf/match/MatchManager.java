@@ -502,6 +502,14 @@ public class MatchManager implements MatchApi {
                 continue;
             }
 
+            // 【作用】暂停中：冻结对局推进（回合/倒计时/名牌投票等全部停走），仅推进暂停
+            //        倒计时与断线超时清算；HUD 照常每秒下发（客户端时间位显示暂停剩余时间）
+            if (session.isPaused()) {
+                PauseManager.getInstance().tickPaused(session);
+                broadcastHudData(session);
+                continue;
+            }
+
             // 【作用】名牌隐藏投票到期结算：放在 tick 的会话循环内而非 tickPreparing——
             //        爆破对局的准备（冻结）阶段由 BombRoundManager.tick 推进不经 tickPreparing，
             //        且准备时长短于投票时长时对局可能已进入战斗阶段，两处都会错过
@@ -999,6 +1007,34 @@ public class MatchManager implements MatchApi {
             return;
         }
 
+        // 【作用】死斗开局准备期断线：不立即结算——本队无人在线 → 断线暂停等待重连
+        //        （3 分钟宽限超时判负，由 PauseManager 暂停清算）；有队友在线 → 对局继续
+        if (session.getStage() == 1) {
+            session.getReconnectDeadlines().put(playerUuid, System.currentTimeMillis() + BombRoundManager.RECONNECT_GRACE_MILLIS);
+            MinecraftServer dmServer = Cssf.getServer();
+            boolean teamStillOnline = false;
+            int team = session.getPlayerTeam(playerUuid);
+            for (UUID member : team == 1 ? session.getRedPlayers() : session.getBluePlayers()) {
+                if (member.equals(playerUuid)) continue;
+                if (dmServer != null && dmServer.getPlayerManager().getPlayer(member) != null) {
+                    teamStillOnline = true;
+                    break;
+                }
+            }
+            if (!teamStillOnline) {
+                PauseManager.getInstance().applyPause(session, MatchSession.PauseReason.DISCONNECT, -1, team);
+                broadcastMatchStatus(session, MatchStatusPayload.StatusType.VOTE_RESULT,
+                        LangUtil.trs("cssf.msg.round.team_offline_wait",
+                                session.getPlayerNameOrDefault(playerUuid), session.teamDisplayName(team)));
+                Cssf.LOGGER.info("[CSSF - MatchManager] Team {} fully offline in deathmatch {}, waiting for reconnect",
+                        team, session.getSessionId());
+            } else {
+                broadcastMatchStatus(session, MatchStatusPayload.StatusType.VOTE_RESULT,
+                        LangUtil.trs("cssf.msg.round.player_offline", session.getPlayerNameOrDefault(playerUuid)));
+            }
+            return;
+        }
+
         // 【作用】统计除断线玩家外双方仍在线的玩家
         boolean redOnline = false;
         boolean blueOnline = false;
@@ -1407,9 +1443,8 @@ public class MatchManager implements MatchApi {
             if (server != null) {
                 online = server.getPlayerManager().getPlayer(uuid);
             }
-            // 在线优先用实时名，离线回退名字缓存，再兜底占位
-            String name = online != null ? online.getName().getString() : session.getPlayerName(uuid);
-            if (name == null) name = LangUtil.trs("cssf.msg.match.unknown_player");
+            // 在线优先用实时名，离线回退名字缓存，再兜底占位（回退统一收口在 getPlayerNameOrDefault）
+            String name = online != null ? online.getName().getString() : session.getPlayerNameOrDefault(uuid);
             if (online != null) {
                 // 【作用】在线时刻持续刷新名字缓存（改名/首帧补位均覆盖）
                 session.recordPlayerName(uuid, name);
@@ -1533,6 +1568,12 @@ public class MatchManager implements MatchApi {
         // 【作用】本局名牌隐藏状态（对局开始全员投票通过后为 true，两模式均可下发）：
         //        客户端名牌 Mixin 据此取消渲染玩家头顶名牌；对局结束空快照自然复位客户端状态
         o.addProperty("nameTagsHidden", session.isHideNameTags());
+        // 【作用】暂停状态：客户端把比赛信息栏时间位替换为暂停剩余时间（-1=不限时显示 --:--），
+        //        同时作为移动冻结的判定依据之一（准备期冻结由 phase 字段推导，暂停冻结由此字段）
+        if (session.isPaused()) {
+            o.addProperty("paused", true);
+            o.addProperty("pauseRemaining", session.getPauseRemainingSeconds());
+        }
         // 【作用】HUD 胜利横幅（回合/整场结束限时显示；未设置或已过期省略字段，客户端据此不绘制）
         long now = System.currentTimeMillis();
         if (session.getBannerTeam() != 0 && !session.getBannerText().isEmpty() && now < session.getBannerUntil()) {
@@ -1667,7 +1708,7 @@ public class MatchManager implements MatchApi {
      * 【作用】向会话全体在线玩家广播对局状态消息（开局预告/倒计时/结算），经网络包统一下发。
      * 【被谁使用】startMatch、tickPreparing、endMatch（服务端内部）。
      */
-    private void broadcastMatchStatus(MatchSession session, MatchStatusPayload.StatusType type, String message) {
+    public void broadcastMatchStatus(MatchSession session, MatchStatusPayload.StatusType type, String message) {
         MinecraftServer server = Cssf.getServer();
         if (server == null) return;
 

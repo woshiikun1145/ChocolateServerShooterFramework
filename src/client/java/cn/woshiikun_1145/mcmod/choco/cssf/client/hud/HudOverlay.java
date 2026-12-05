@@ -81,6 +81,10 @@ public class HudOverlay implements HudRenderCallback {
     private static volatile boolean defuseInProgress = false;
     // 本局是否对全体玩家隐藏名牌（对局开始全员投票结果，解析自 hud_data.extraJson 的 nameTagsHidden）
     private static volatile boolean nameTagsHidden = false;
+    // 对局暂停中（解析自 extraJson 的 paused；时间位显示暂停剩余时间，移动冻结判定依据之一）
+    private static volatile boolean matchPaused = false;
+    // 暂停剩余秒数（解析自 extraJson 的 pauseRemaining；-1=不限时，时间位显示 --:--）
+    private static volatile int pauseRemaining = 0;
     // 观察者视图标记（解析自 hud_data.extraJson 的 ob；true=本客户端是观察者，切换 OB 三块布局渲染）
     private static volatile boolean observing = false;
     // 爆破对局当前回合数（解析自 extraJson 的 round；观察者 HUD 顶部面板显示用）
@@ -157,6 +161,18 @@ public class HudOverlay implements HudRenderCallback {
 
     // 单例，禁止外部实例化
     private HudOverlay() {}
+
+    /**
+     * 【作用】客户端移动冻结判定（服务端状态推导）：处于对局 HUD 快照、非观察者视图，
+     *         且处于准备阶段（phase=1，爆破冻结/死斗开局准备）或对局暂停中。
+     *         旁观模式的排除与输入清除在 ClientInputFreezer 执行。
+     * 【被谁使用】ClientInputFreezer（每客户端 tick 判定）。仅客户端。
+     * 参数：无
+     * 返回值：true=应冻结移动输入
+     */
+    public static boolean shouldFreezeMovement() {
+        return inGame && !observing && (phase == 1 || matchPaused);
+    }
 
     /**
      * 【作用】将本类注册为 HUD 渲染回调，使 onHudRender 每帧被调用。
@@ -264,8 +280,13 @@ public class HudOverlay implements HudRenderCallback {
         }
 
         // 第二行：倒计时（大数字；死亡竞赛对局 >60s 白 → ≤60s 金 → ≤30s 红；
-        //         爆破对局 C4 安放后切换为红色 C4 爆炸倒计时）
-        if (remainingSeconds > 0 || preparing || (bombMode && bombPlanted)) {
+        //         爆破对局 C4 安放后切换为红色 C4 爆炸倒计时；
+        //         暂停中改为显示暂停剩余时间（-1=管理员不限时，显示 --:--），覆盖一切计时显示）
+        if (matchPaused) {
+            String pauseText = pauseRemaining < 0 ? "--:--" : formatTime(Math.max(0, pauseRemaining));
+            drawScaledText(context, tr, pauseText,
+                    centerX, TOP_Y + 10, 1.5f, 0xFF66AAFF, true);
+        } else if (remainingSeconds > 0 || preparing || (bombMode && bombPlanted)) {
             int t;
             int timeColor;
             if (bombMode && bombPlanted) {
@@ -766,6 +787,9 @@ public class HudOverlay implements HudRenderCallback {
             // 【作用】观察者视图标记（服务端仅为观察者的 HUD 副本携带 ob=true；常规快照缺省复位 false）。
             //        须在 !bombMode 提前返回之前解析，否则死亡竞赛对局的观察者永远收不到标记
             observing = o.has("ob") && o.get("ob").isJsonPrimitive() && o.get("ob").getAsBoolean();
+            // 【作用】暂停状态（两模式通用；字段缺省=未暂停。须在 !bombMode 提前返回之前解析）
+            matchPaused = o.has("paused") && o.get("paused").isJsonPrimitive() && o.get("paused").getAsBoolean();
+            pauseRemaining = matchPaused ? optInt(o, "pauseRemaining") : 0;
             if (!bombMode) {
                 buyWindowOpen = false;
                 waitingReconnect = false;

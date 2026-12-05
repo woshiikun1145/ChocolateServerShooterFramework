@@ -52,6 +52,66 @@ public class VoteManager implements VoteApi {
     // ==================== API 实现 ====================
 
     /**
+     * 【作用】发起暂停投票（/cssf vote pause，对局内玩家）：发起即消耗本队暂停次数（每队每场 3 次，
+     *         失败不退还）；本队在线仅发起者 1 人 → 跳过投票立即暂停；多人 → 向本队在线成员发起
+     *         队伍内部投票（30 秒，同意 ≥ 2 人通过，反对/不投不阻塞通过），通过后按阶段路由生效
+     *         （阶段 1 立即暂停；阶段 2/3 爆破挂起下回合、死斗立即暂停，见 PauseManager）。
+     *         已暂停中/已有其他投票进行中/次数用尽/非对局成员均拒绝。
+     * 【被谁使用】ModCommands（/cssf vote pause）。仅服务端。
+     * 参数：initiator 发起玩家（必须在对局内）
+     * 返回值：无
+     */
+    public void startPauseVote(ServerPlayerEntity initiator) {
+        UUID initiatorUuid = initiator.getUuid();
+        MatchSession session = MatchManager.getInstance().getPlayerSession(initiatorUuid);
+        if (session == null || session.getPhase() == MatchSession.GamePhase.ENDED
+                || !session.isPlayerInGame(initiatorUuid)) {
+            initiator.sendMessage(LangUtil.tr("cssf.msg.vote.voter_not_in_match"), false);
+            return;
+        }
+        if (session.isPaused()) {
+            initiator.sendMessage(LangUtil.tr("cssf.msg.pause.already_paused"), false);
+            return;
+        }
+        String sessionId = session.getSessionId();
+        if (activeVotes.containsKey(sessionId)) {
+            initiator.sendMessage(LangUtil.tr("cssf.msg.vote.vote_in_progress"), false);
+            return;
+        }
+        int team = session.getPlayerTeam(initiatorUuid);
+        int used = session.getPauseUsedCount(team);
+        if (used >= PauseManager.MAX_PAUSES_PER_TEAM) {
+            initiator.sendMessage(LangUtil.tr("cssf.msg.pause.no_times_left", used), false);
+            return;
+        }
+        // 发起即消耗暂停次数（投票失败不退还，防刷屏重发起）
+        session.addPauseUsedCount(team);
+
+        // 本队在线成员（投票与播报范围均限本队）
+        Set<UUID> teamMembers = team == 1 ? session.getRedPlayers() : session.getBluePlayers();
+        int onlineTeam = countOnlinePlayers(teamMembers);
+
+        if (onlineTeam <= 1) {
+            // 本队仅发起者一人：无需投票，立即暂停（按阶段路由生效）
+            initiator.sendMessage(LangUtil.tr("cssf.msg.pause.single_member"), false);
+            PauseManager.getInstance().applyPauseVoteResult(session);
+            return;
+        }
+
+        VoteSession vote = new VoteSession(VoteType.PAUSE, sessionId, initiatorUuid, 2, 30);
+        activeVotes.put(sessionId, vote);
+
+        String initiatorName = initiator.getName().getString();
+        broadcastVoteMessageToTeam(session, teamMembers, LangUtil.trs("cssf.msg.pause.vote_start",
+                initiatorName, session.teamDisplayName(team), onlineTeam));
+        broadcastVoteHud(session, vote, VoteHudEvent.START,
+                LangUtil.trs("cssf.msg.pause.hud_title"), initiatorName, false, teamMembers);
+        Cssf.LOGGER.info("[CSSF - VoteManager] Started pause vote for match {} team {} (used {}/{})",
+                sessionId, team, used + 1, PauseManager.MAX_PAUSES_PER_TEAM);
+    }
+
+
+    /**
      * 【作用】发起加时赛投票：向对局全员广播投票提示（30 秒，同意过半则加时 30 秒）；
      *         在线人数不足 2 人直接判平局结束对局。
      * 【被谁使用】VoteApi 外部 API 入口；内部重载 startOvertimeVote(MatchSession) 委托到此。
@@ -236,6 +296,27 @@ public class VoteManager implements VoteApi {
     }
 
     /**
+     * 【作用】暂停投票专用投票入口（/cssf vote pauseyes/pauseno）：校验当前进行中的投票类型
+     *         必须为暂停投票后才进入通用计票（语义隔离，防止误投到同时进行中的踢人/加时投票）。
+     * 【被谁使用】ModCommands（pauseyes/pauseno 命令）。仅服务端。
+     * 参数：voter 投票玩家；agree true=同意 / false=反对
+     * 返回值：无
+     */
+    public void handlePauseVoteInput(ServerPlayerEntity voter, boolean agree) {
+        MatchSession session = MatchManager.getInstance().getPlayerSession(voter.getUuid());
+        if (session == null) {
+            voter.sendMessage(LangUtil.tr("cssf.msg.vote.voter_not_in_match"), false);
+            return;
+        }
+        VoteSession vote = activeVotes.get(session.getSessionId());
+        if (vote == null || vote.type != VoteType.PAUSE) {
+            voter.sendMessage(LangUtil.tr("cssf.msg.pause.no_active_pause_vote"), false);
+            return;
+        }
+        handleVote(voter, agree);
+    }
+
+    /**
      * 【作用】以 UUID 指定投票人进行投票（解析为在线玩家后委托）。
      * 【被谁使用】VoteApi 外部 API 入口（集成方持有 UUID 时调用）。
      */
@@ -280,6 +361,13 @@ public class VoteManager implements VoteApi {
             return;
         }
 
+        // 【暂停投票】队伍内部投票：仅发起队成员可投，计票/播报/HUD 更新均限本队范围；
+        //            通过条件=同意 ≥ 2（requiredYes=2），反对/不投不阻塞通过
+        if (vote.type == VoteType.PAUSE) {
+            handlePauseVote(vote, session, voter, agree);
+            return;
+        }
+
         vote.voters.add(voterUuid);
         vote.choices.put(voterUuid, agree);
         if (agree) {
@@ -320,6 +408,48 @@ public class VoteManager implements VoteApi {
         }
     }
 
+    /**
+     * 【作用】暂停投票计票（队伍内部投票，handleVote 的 PAUSE 分流入口）：
+     *         仅发起队成员可投（非本队拒绝并提示）；计票后即时判定——
+     *         ① 同意 ≥ requiredYes（=2）立即通过并按阶段路由生效；
+     *         ② 本队在线成员全员表态且未达标 → 立即失败；超时由 tick 兜底结算。
+     *         计票进度与 HUD 更新均仅向本队在线成员广播。
+     * 【被谁使用】handleVote（PAUSE 分流）。仅服务端。
+     * 参数：vote 暂停投票会话；session 对局会话；voter 投票玩家；agree true=同意 / false=反对
+     * 返回值：无
+     */
+    private void handlePauseVote(VoteSession vote, MatchSession session, ServerPlayerEntity voter, boolean agree) {
+        UUID voterUuid = voter.getUuid();
+        Set<UUID> teamMembers = session.getPlayerTeam(vote.target) == 1
+                ? session.getRedPlayers() : session.getBluePlayers();
+        if (!teamMembers.contains(voterUuid)) {
+            voter.sendMessage(LangUtil.tr("cssf.msg.pause.voter_not_in_team"), false);
+            return;
+        }
+
+        vote.voters.add(voterUuid);
+        vote.choices.put(voterUuid, agree);
+        if (agree) {
+            vote.yesVotes++;
+        } else {
+            vote.noVotes++;
+        }
+
+        broadcastVoteMessageToTeam(session, teamMembers,
+                LangUtil.trs("cssf.msg.vote.progress", vote.yesVotes, vote.noVotes, vote.requiredYes));
+        broadcastVoteHud(session, vote, VoteHudEvent.UPDATE, null, null, false, teamMembers);
+
+        if (vote.yesVotes >= vote.requiredYes) {
+            executeVoteResult(vote, session, true);
+            activeVotes.remove(session.getSessionId());
+            return;
+        }
+        if (vote.choices.size() > 0 && countOnlinePlayersNotVoted(teamMembers, vote.voters) <= 0) {
+            executeVoteResult(vote, session, false);
+            activeVotes.remove(session.getSessionId());
+        }
+    }
+
     // 【作用】执行投票结果：加时票通过则重置倒计时 30 秒回 FIGHTING，未过则判平局结束对局；
     //        踢人票通过则恢复被踢者原点/背包后断开其连接，若踢空一队则直接判负。
     //        【新增】入口处先广播投票 HUD END（附结果，客户端滑出面板）——三个投票类型共用，
@@ -332,6 +462,21 @@ public class VoteManager implements VoteApi {
         if (vote.type == VoteType.BOMB_OT) {
             // 爆破加时继续投票：通过/拒绝均由 BombRoundManager 回调处理（含消息广播与回合推进）
             BombRoundManager.getInstance().onOvertimeVoteResult(session, passed);
+            return;
+        }
+
+        if (vote.type == VoteType.PAUSE) {
+            // 暂停投票：通过 → 按阶段路由生效（PauseManager.applyPauseVoteResult 内播报）；
+            //           失败 → 仅向发起队播报（次数已在发起时消耗，不退还）
+            if (passed) {
+                PauseManager.getInstance().applyPauseVoteResult(session);
+            } else {
+                Set<UUID> teamMembers = session.getPlayerTeam(vote.target) == 1
+                        ? session.getRedPlayers() : session.getBluePlayers();
+                broadcastVoteMessageToTeam(session, teamMembers, LangUtil.trs("cssf.msg.pause.vote_failed"));
+            }
+            Cssf.LOGGER.info("[CSSF - VoteManager] Pause vote {} for match {}",
+                    passed ? "passed" : "failed", session.getSessionId());
             return;
         }
 
@@ -416,9 +561,14 @@ public class VoteManager implements VoteApi {
 
     // 【作用】向对局全员广播投票消息（走 MatchStatusPayload，客户端统一展示避免重复）
     private void broadcastVoteMessage(MatchSession session, String message) {
+        broadcastVoteMessageToTeam(session, session.getAllPlayers(), message);
+    }
+
+    // 【作用】向指定玩家集合的在线成员广播投票消息（暂停投票等队伍内部投票用，范围限 receivers）
+    private void broadcastVoteMessageToTeam(MatchSession session, Set<UUID> receivers, String message) {
         MinecraftServer server = Cssf.getServer();
         if (server == null) return;
-        for (UUID uuid : session.getAllPlayers()) {
+        for (UUID uuid : receivers) {
             ServerPlayerEntity player = server.getPlayerManager().getPlayer(uuid);
             if (player != null) {
                 // 仅通过 payload 发送，客户端收到后统一展示，避免消息显示两遍
@@ -448,6 +598,16 @@ public class VoteManager implements VoteApi {
      */
     private void broadcastVoteHud(MatchSession session, VoteSession vote, VoteHudEvent event,
                                   String title, String initiator, boolean passed) {
+        broadcastVoteHud(session, vote, event, title, initiator, passed, session.getAllPlayers());
+    }
+
+    /**
+     * 【作用】向指定玩家集合定向广播本对局投票 HUD 包（队伍内部投票用，范围限 receivers）。
+     * 【被谁使用】startPauseVote（START）、handlePauseVote（UPDATE）、executeVoteResult（暂停 END）。
+     *           仅服务端。
+     */
+    private void broadcastVoteHud(MatchSession session, VoteSession vote, VoteHudEvent event,
+                                  String title, String initiator, boolean passed, Set<UUID> receivers) {
         if (title != null) vote.hudTitle = title;
         if (initiator != null) vote.hudInitiator = initiator;
         VoteHudPayload template = new VoteHudPayload(
@@ -460,7 +620,7 @@ public class VoteManager implements VoteApi {
                 event == VoteHudEvent.END ? 0 : Math.max(0, vote.remainingSeconds),
                 -1,
                 passed);
-        NetworkHandler.sendVoteHudTo(session.getAllPlayers(),
+        NetworkHandler.sendVoteHudTo(receivers,
                 uuid -> {
                     Boolean choice = vote.choices.get(uuid);
                     return choice == null ? -1 : (choice ? 1 : 0);
@@ -526,7 +686,12 @@ public class VoteManager implements VoteApi {
             return new VoteStatus(null, null, 0, 0, 0, 0);
         }
         return new VoteStatus(
-                vote.type == VoteType.OVERTIME ? VoteApi.VoteType.OVERTIME : VoteApi.VoteType.KICK,
+                switch (vote.type) {
+                    case OVERTIME -> VoteApi.VoteType.OVERTIME;
+                    case KICK -> VoteApi.VoteType.KICK;
+                    case PAUSE -> VoteApi.VoteType.PAUSE;
+                    default -> null; // BOMB_OT 为内部投票，不对外映射
+                },
                 vote.target,
                 vote.yesVotes,
                 vote.noVotes,
@@ -548,11 +713,12 @@ public class VoteManager implements VoteApi {
 
     // ==================== 内部类 ====================
 
-    /** 投票类型：加时赛 / 踢人 / 爆破加时继续（内部使用；对外经 VoteApi.VoteType 映射） */
+    /** 投票类型：加时赛 / 踢人 / 爆破加时继续 / 暂停（暂停投票为队伍内部投票，仅发起队成员可投） */
     public enum VoteType {
         OVERTIME,
         KICK,
-        BOMB_OT
+        BOMB_OT,
+        PAUSE
     }
 
     /**

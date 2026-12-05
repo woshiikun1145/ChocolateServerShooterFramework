@@ -123,7 +123,6 @@ public class NetworkHandler {
         PayloadTypeRegistry.playS2C().register(PlayerProfilePayload.ID, PlayerProfilePayload.CODEC);
         PayloadTypeRegistry.playS2C().register(LeaderboardPayload.ID, LeaderboardPayload.CODEC);
         PayloadTypeRegistry.playS2C().register(LogDownloadPayload.ID, LogDownloadPayload.CODEC);
-        PayloadTypeRegistry.playS2C().register(ClientExceptionTestPayload.ID, ClientExceptionTestPayload.CODEC);
         PayloadTypeRegistry.playS2C().register(HandshakeS2CPayload.ID, HandshakeS2CPayload.CODEC);
         PayloadTypeRegistry.playS2C().register(ShopDataS2CPayload.ID, ShopDataS2CPayload.CODEC);
         PayloadTypeRegistry.playS2C().register(ClanDataPayload.ID, ClanDataPayload.CODEC);
@@ -1411,16 +1410,6 @@ public class NetworkHandler {
      */
     public static void sendHandshakeRequest(ServerPlayerEntity player) {
         ServerPlayNetworking.send(player, new HandshakeS2CPayload(getModVersion()));
-    }
-
-    /**
-     * 【作用】发送客户端测试异常触发包（S2C ClientExceptionTestPayload，空负载）：
-     *         /cssf debug exception_protect_test_client 由执行者客户端接收后抛出一次测试异常，
-     *         走客户端保护模式完整流程（弹窗 + 快速重启选项）。
-     * 【被谁使用】ModCommands#debugExceptionProtectTestClient。仅服务端。
-     */
-    public static void sendClientExceptionTest(ServerPlayerEntity player) {
-        ServerPlayNetworking.send(player, new ClientExceptionTestPayload());
     }
 
     /** 每秒调用：未收到客户端握手应答则重试（最多重试 2 次）；配置哈希握手超时未回应则兜底全量下发 */

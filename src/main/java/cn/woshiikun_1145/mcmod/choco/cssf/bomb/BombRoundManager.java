@@ -11,6 +11,7 @@ import cn.woshiikun_1145.mcmod.choco.cssf.network.payload.MatchPayloads.MatchSta
 import cn.woshiikun_1145.mcmod.choco.cssf.sound.MatchSoundPlayer.MatchSoundTimings;
 import cn.woshiikun_1145.mcmod.choco.cssf.match.MatchManager;
 import cn.woshiikun_1145.mcmod.choco.cssf.match.MatchScheduler;
+import cn.woshiikun_1145.mcmod.choco.cssf.match.PauseManager;
 import cn.woshiikun_1145.mcmod.choco.cssf.match.QueueManager;
 import cn.woshiikun_1145.mcmod.choco.cssf.match.VoteManager;
 import cn.woshiikun_1145.mcmod.choco.cssf.config.ConfigManager;
@@ -22,10 +23,8 @@ import net.minecraft.entity.Entity;
 import net.minecraft.entity.ItemEntity;
 import net.minecraft.item.ItemStack;
 import net.minecraft.network.packet.c2s.play.ClientStatusC2SPacket;
-import net.minecraft.entity.effect.StatusEffectInstance;
-import net.minecraft.entity.effect.StatusEffects;
-import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.ServerPlayerEntity;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
@@ -53,7 +52,7 @@ public class BombRoundManager {
     // 回合结束后的间歇秒数（展示回合结果与经济结算后开下一回合或结算整场）
     // （回合间歇时长已改为每图可配：MapConfig.BombSettings.roundIntermissionSeconds，默认 5 秒）
     /** 重连宽限时长（毫秒）：3 分钟 */
-    private static final long RECONNECT_GRACE_MILLIS = 3 * 60 * 1000L;
+    public static final long RECONNECT_GRACE_MILLIS = 3 * 60 * 1000L;
 
     private BombRoundManager() {}
 
@@ -243,6 +242,13 @@ public class BombRoundManager {
         session.setPhase(MatchSession.GamePhase.PREPARING);
         session.setPrepCounter(Math.max(1, config.getPrepareTime()));
 
+        // 【作用】挂起的暂停标记生效：暂停投票在阶段 2/3 通过时挂起，本回合打完后在
+        //        新回合冻结阶段开始时进入 90 秒暂停（阶段 1 通过的投票已在通过瞬间暂停）
+        if (session.isPausePending()) {
+            PauseManager.getInstance().applyPause(session, MatchSession.PauseReason.VOTE,
+                    PauseManager.PAUSE_DURATION_SECONDS, 0);
+        }
+
         // 【作用】回合开始播报：爆破模式统一使用攻防身份 T/CT，不与红/蓝队名混用
         String tName = teamDisplayName(session, session.getTTeam());
         String ctName = teamDisplayName(session, session.getOppositeTeam(session.getTTeam()));
@@ -322,12 +328,6 @@ public class BombRoundManager {
      * 【被谁使用】MatchManager#tick（session.isBombMode() 时）。仅服务端。
      */
     public void tick(MatchSession session, MapConfig config) {
-        // 整队无人在线的等待重连状态：仅推进重连超时清算（3 分钟无人重连 → 结束对局判负）
-        if (session.isWaitingReconnect()) {
-            tickReconnectDeadlines(session, config);
-            return;
-        }
-
         // 回合间歇：本回合已分胜负，倒计时结束后开下一回合或结算整场
         if (session.getRoundEndCounter() > 0) {
             session.setRoundEndCounter(session.getRoundEndCounter() - 1);
@@ -352,37 +352,16 @@ public class BombRoundManager {
         }
     }
 
-    /** 冻结阶段每秒：倒计时广播 + 冻结效果续期；归零切入战斗并解冻。 */
+    /** 冻结阶段每秒：倒计时广播；归零切入战斗。移动冻结由客户端输入限制实现（暂停/准备期统一，见 ClientInputFreezer）。 */
     private void tickPreparing(MatchSession session, MapConfig config) {
-        MinecraftServer server = Cssf.getServer();
         int prep = session.getPrepCounter() - 1;
         session.setPrepCounter(prep);
-
-        // 冻结：缓慢 255 + 跳跃抑制（40 tick 续期），购买窗口在阶段②接入
-        for (UUID uuid : session.getAllPlayers()) {
-            ServerPlayerEntity p = server != null ? server.getPlayerManager().getPlayer(uuid) : null;
-            if (p == null || p.isDead()) continue;
-            p.addStatusEffect(new StatusEffectInstance(StatusEffects.SLOWNESS, 40, 250, true, false));
-            p.addStatusEffect(new StatusEffectInstance(StatusEffects.JUMP_BOOST, 40, 250, true, false));
-        }
 
         if (prep > 0 && prep <= 5) {
             broadcastBomb(session, LangUtil.trs("cssf.msg.round.prep_countdown", session.getRoundNumber(), prep));
         } else if (prep <= 0) {
             session.setPhase(MatchSession.GamePhase.FIGHTING);
-            clearFreeze(session, server);
             broadcastBomb(session, LangUtil.trs("cssf.msg.round.round_begin"));
-        }
-    }
-
-    /** 解除冻结效果（回合开始时调用）。 */
-    private void clearFreeze(MatchSession session, MinecraftServer server) {
-        if (server == null) return;
-        for (UUID uuid : session.getAllPlayers()) {
-            ServerPlayerEntity p = server.getPlayerManager().getPlayer(uuid);
-            if (p == null) continue;
-            p.removeStatusEffect(StatusEffects.SLOWNESS);
-            p.removeStatusEffect(StatusEffects.JUMP_BOOST);
         }
     }
 
@@ -832,14 +811,20 @@ public class BombRoundManager {
 
     /**
      * 【作用】爆破模式玩家断线（MatchManager.onPlayerDisconnect 爆破分支委托）：
-     *         记录 3 分钟重连宽限截止并按死亡处理（防回合卡死）；
-     *         整队无人在线时挂起对局等待重连（有人重连即恢复；3 分钟无人重连 → 当前回合判负该队）。
+     *         记录 3 分钟重连宽限截止；准备期间断线不按死亡处理（重连后保留存活身份），
+     *         战斗/回合间隙断线仍按死亡处理（防回合卡死）；
+     *         整队无人在线时进入断线暂停（对局推进冻结等待重连；有人重连即恢复；
+     *         3 分钟无人重连 → 由 PauseManager 判负结束）。
      * 【被谁使用】MatchManager#onPlayerDisconnect（session.isBombMode() 时）。仅服务端。
      */
     public void onDisconnect(MatchSession session, UUID playerUuid) {
         session.getReconnectDeadlines().put(playerUuid, System.currentTimeMillis() + RECONNECT_GRACE_MILLIS);
-        // 离线即按死亡处理（宽限期内参与全歼判定，防回合被无限卡住）
-        session.markDeadThisRound(playerUuid, 0, -64, 0);
+        boolean preparingStage = session.getStage() == 1;
+        // 准备期间断线不按死亡处理（用户规格：准备期重连不认为死亡）；
+        // 战斗/间隙断线仍按死亡处理（宽限期内参与全歼判定，防回合被无限卡住）
+        if (!preparingStage) {
+            session.markDeadThisRound(playerUuid, 0, -64, 0);
+        }
 
         boolean teamStillOnline = false;
         int team = session.getPlayerTeam(playerUuid);
@@ -855,8 +840,9 @@ public class BombRoundManager {
         }
 
         if (!teamStillOnline) {
-            // 整队无人在线：挂起等待重连（tick 冻结推进；重连或 3 分钟超时后恢复/结算）
+            // 整队无人在线：进入断线暂停（MatchManager.tick 冻结对局推进；重连或 3 分钟超时后恢复/判负）
             session.setWaitingReconnect(true);
+            PauseManager.getInstance().applyPause(session, MatchSession.PauseReason.DISCONNECT, -1, team);
             broadcastBomb(session, LangUtil.trs("cssf.msg.round.team_offline_wait",
                     playerName(session, playerUuid), teamDisplayName(session, team)));
             Cssf.LOGGER.info("[CSSF - BombRoundManager] Team {} fully offline in match {}, waiting for reconnect",
@@ -865,8 +851,8 @@ public class BombRoundManager {
             broadcastBomb(session, LangUtil.trs("cssf.msg.round.player_offline", playerName(session, playerUuid)));
         }
 
-        // 死亡即时全歼判定（挂起状态除外——挂起时回合本就静止）
-        if (!session.isWaitingReconnect() && session.getPhase() == MatchSession.GamePhase.FIGHTING
+        // 死亡即时全歼判定（准备期不判死故不判定；暂停挂起状态除外——暂停时回合本就静止）
+        if (!preparingStage && !session.isPaused() && session.getPhase() == MatchSession.GamePhase.FIGHTING
                 && session.getRoundEndCounter() <= 0) {
             MapConfig config = ConfigManager.getInstance().getMap(session.getMapName());
             if (config != null) {
@@ -920,15 +906,18 @@ public class BombRoundManager {
         }
 
         if (wasWaiting) {
+            // 整队重连恢复：解除挂起标记并恢复对局推进（断线暂停结束）
+            session.setWaitingReconnect(false);
+            PauseManager.getInstance().resume(session);
             broadcastBomb(session, LangUtil.trs("cssf.msg.round.reconnected", playerName(session, uuid)));
         }
     }
 
     /**
-     * 【作用】回合结束（间歇）时清算断线超时玩家：超过 3 分钟未重连 → 移出对局（队伍减员继续）；
-     *         等待重连挂起状态超时 → 结束对局并判当前回合负给该队。
-     * 【被谁使用】proceedAfterIntermission 前与 tick 挂起状态检查（服务端内部；阶段①先挂在
-     *           proceedAfterIntermission 与 tick 入口）。
+     * 【作用】回合结束（间歇）时清算断线超时玩家：超过 3 分钟未重连 → 移出对局（队伍减员继续）。
+     *         断线暂停（整队挂起）期间的超时判负清算已移交 PauseManager.tickDisconnectTimeout，
+     *         此处仅处理"队伍仍有他人在线"场景的超时减员。
+     * 【被谁使用】proceedAfterIntermission 前（回合间歇清算）。仅服务端。
      */
     public void tickReconnectDeadlines(MatchSession session, MapConfig config) {
         if (session.getReconnectDeadlines().isEmpty()) return;
@@ -941,16 +930,6 @@ public class BombRoundManager {
 
         for (UUID uuid : timedOut) {
             session.getReconnectDeadlines().remove(uuid);
-        }
-
-        if (session.isWaitingReconnect()) {
-            // 整队挂起超时：结束对局，判当前回合负给该队（取第一个超时者的队伍）
-            int team = session.getPlayerTeam(timedOut.get(0));
-            session.setWaitingReconnect(false);
-            MatchManager.getInstance().endMatch(session,
-                    LangUtil.trs("cssf.msg.round.team_timeout_lose", teamDisplayName(session, team)),
-                    session.getOppositeTeam(team));
-            return;
         }
 
         // 队伍还有其他人在线：超时玩家移出对局（减员继续）

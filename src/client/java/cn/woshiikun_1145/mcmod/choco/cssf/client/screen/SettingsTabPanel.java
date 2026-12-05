@@ -354,7 +354,7 @@ public class SettingsTabPanel {
                 x + 14, rowY, ModernUi.withAlpha(ModernUi.TEXT_FADED, 1f), true);
     }
 
-    /** 控制区单行布局：左标签（右对齐）+ 滑块（自适应）+ 数值输入框 + 后缀。返回下一行 Y。 */
+    /** 控制区单行布局（CS2 行式）：左标签（右对齐）+ 滑块（自适应）+ 数值输入框 + 后缀，行底横线分隔。返回下一行 Y。 */
     private int drawControlRow(DrawContext context, TextRenderer tr, int x, int width, float valueX,
                                int rowY, String label, RangedSlider slider, ModernTextField field, String suffix) {
         if (slider == null || field == null) return rowY + 24;
@@ -372,42 +372,75 @@ public class SettingsTabPanel {
         if (inView && suffix != null && !suffix.isEmpty()) {
             context.drawText(tr, Text.literal(suffix), fieldX + 47, rowY + 5, ModernUi.TEXT_SECONDARY, true);
         }
+        // CS2 行底横线分隔（与显示子页同款）
+        context.fill(x + 14, rowY + 22, x + width - 14, rowY + 23, CS_ROW_LINE);
         return rowY + 24;
     }
 
     // ==================== 子页：显示 ====================
 
+    /** CS2 行式行高（含行底横线间隔） */
+    private static final int CS_ROW_H = 26;
+    /** CS2 行底分隔线颜色（半透明白） */
+    private static final int CS_ROW_LINE = 0x30FFFFFF;
+
+    /**
+     * 【作用】显示子页（CS2 行式布局，图 3 风格）：每行 = 左标签 + 右侧值文字（无框，
+     *         悬停/展开时画浅色底）+ ▼/▲ 箭头，行与行之间画横线分隔；
+     *         展开的深色选项面板由 drawOptionList（全立即模式浮层）绘制。
+     * 【被谁使用】主渲染按子页分发。仅客户端。
+     * 参数：context 绘制上下文；tr 字体；x/width 内容区几何；valueX 值列起始 X；mouseX/mouseY 鼠标
+     * 返回值：无
+     */
     private void drawDisplay(DrawContext context, TextRenderer tr, int x, int y, int width,
                              float valueX, int mouseX, int mouseY) {
         int baseY = y - scrollOffset;
         int rowY = baseY + 6;
 
-        // 背景模糊模式下拉框按钮（即时生效；展开的选项列表在本方法末尾以批处理 fill 绘制）
-        ModernUi.kvLabel(context, tr, LangUtil.trs("cssf.gui.settings.kv_blur"), valueX, rowY + 4, 1f);
-        String current = ClientConfig.getBlurMode();
-        int btnX = (int) valueX;
-        boolean btnHover = ModernUi.inRect(mouseX, mouseY, btnX, rowY, DROPDOWN_W, DROPDOWN_H) && !blurDropdownOpen;
-        ModernUi.button(context, tr, btnX, rowY, DROPDOWN_W, DROPDOWN_H,
-                (blurDropdownOpen ? "▲ " : "▼ ") + blurModeLabel(current), btnHover, false);
-        blurDropdownRect = new int[]{btnX, rowY, DROPDOWN_W, DROPDOWN_H};
-        rowY += DROPDOWN_H + 8;
-
-        // 界面模式（深色/浅色）下拉框按钮（与模糊模式下拉框同结构，切换即时生效）
-        ModernUi.kvLabel(context, tr, LangUtil.trs("cssf.gui.settings.kv_ui_mode"), valueX, rowY + 4, 1f);
-        String uiMode = ClientConfig.getUiMode();
-        boolean uiBtnHover = ModernUi.inRect(mouseX, mouseY, btnX, rowY, DROPDOWN_W, DROPDOWN_H) && !uiModeDropdownOpen;
-        ModernUi.button(context, tr, btnX, rowY, DROPDOWN_W, DROPDOWN_H,
-                (uiModeDropdownOpen ? "▲ " : "▼ ") + uiModeLabel(uiMode), uiBtnHover, false);
-        uiModeDropdownRect = new int[]{btnX, rowY, DROPDOWN_W, DROPDOWN_H};
-        rowY += DROPDOWN_H + 8;
-
+        // ---- 背景模糊模式行（CS2 行式：左标签 + 右值文字 ▼ + 行底横线）----
+        rowY = drawDropdownRow(context, tr, x, width, rowY, mouseX, mouseY,
+                LangUtil.trs("cssf.gui.settings.kv_blur"),
+                (blurDropdownOpen ? "▲ " : "▼ ") + blurModeLabel(ClientConfig.getBlurMode()),
+                blurDropdownOpen);
+        blurDropdownRect = lastDropdownRect;
+        rowY = drawDropdownRow(context, tr, x, width, rowY, mouseX, mouseY,
+                LangUtil.trs("cssf.gui.settings.kv_ui_mode"),
+                (uiModeDropdownOpen ? "▲ " : "▼ ") + uiModeLabel(ClientConfig.getUiMode()),
+                uiModeDropdownOpen);
+        uiModeDropdownRect = lastDropdownRect;
     }
 
     /**
-     * 【作用】绘制展开的下拉选项浮层（模糊模式 / 界面模式共用，全立即模式）：
-     *         先 context.draw() 全量提交批处理内容，再逐项将不透明矩形（drawRoundedRect）
-     *         与文字（CssfUi.drawTextImmediate）直接写入 framebuffer——矩形与文字的落屏
-     *         顺序即代码顺序，物理上盖住一切先前内容，与批处理提交时序完全无关。
+     * 【作用】CS2 行式下拉行绘制助手：左标签（kvLabel）+ 右侧值文字（无边框，
+     *         悬停/展开时浅色底）+ 箭头，行底画横线分隔；命中矩形记录到 lastDropdownRect。
+     * 【被谁使用】drawDisplay（模糊模式/界面模式两行共用）。仅客户端。
+     * 参数：context 绘制上下文；tr 字体；x/width 内容区几何；rowY 行顶；mouseX/mouseY 鼠标；
+     *       label 左标签；valueText 值文字（含箭头前缀）；open 该行下拉是否展开
+     * 返回值：下一行 Y
+     */
+    private int[] lastDropdownRect = null;
+
+    private int drawDropdownRow(DrawContext context, TextRenderer tr, int x, int width, int rowY,
+                                int mouseX, int mouseY, String label, String valueText, boolean open) {
+        ModernUi.kvLabel(context, tr, label, x + 14, rowY + 6, 1f);
+        int valueW = tr.getWidth(valueText);
+        int valueX = x + width - 14 - valueW;
+        boolean hover = !open && ModernUi.inRect(mouseX, mouseY, valueX - 6, rowY, valueW + 14, CS_ROW_H);
+        if (hover || open) {
+            context.fill(valueX - 6, rowY + 1, x + width - 8, rowY + DROPDOWN_H + 3, 0x24FFFFFF);
+        }
+        context.drawText(tr, valueText, valueX, rowY + 5, ModernUi.TEXT_PRIMARY, false);
+        // 行底横线（CS2 风格分隔线）
+        context.fill(x + 14, rowY + DROPDOWN_H + 6, x + width - 14, rowY + DROPDOWN_H + 7, CS_ROW_LINE);
+        lastDropdownRect = new int[]{valueX - 6, rowY, valueW + 14, DROPDOWN_H + 4};
+        return rowY + CS_ROW_H;
+    }
+
+    /**
+     * 【作用】绘制展开的下拉选项浮层（CS2 深色面板样式，图 3；模糊模式 / 界面模式共用，全立即模式）：
+     *         先 context.draw() 全量提交批处理内容，再整体画一块深色不透明面板（右对齐于
+     *         值文字下方）+ 每行选项文字直接写入 framebuffer（当前项白色加亮、悬停行浅色底）。
+     *         矩形与文字的落屏顺序即代码顺序，物理上盖住一切先前内容，与批处理提交时序完全无关。
      * 【被谁使用】MatchMenuScreen#render（内容绘制与切页遮罩之后调用）。仅客户端。
      * 参数：context 绘制上下文；mouseX/mouseY 鼠标位置（选项悬停高亮）
      * 返回值：无
@@ -422,7 +455,11 @@ public class SettingsTabPanel {
         }
     }
 
-    /** 绘制一组展开的下拉选项列表（drawDropdownOverlay 的共用实现，模糊/界面模式同构）。 */
+    /**
+     * 【作用】CS2 深色选项面板绘制（drawOptionList 的共用实现，模糊/界面模式同构）：
+     *         整块深色不透明底 + 细描边 + 逐行选项（当前项白色文字，悬停行浅色底条）。
+     * 【被谁使用】drawDropdownOverlay。仅客户端。
+     */
     private void drawOptionList(DrawContext context, int mouseX, int mouseY, int[] r,
                                 String[] ids, String current, java.util.function.UnaryOperator<String> labelFn) {
         if (r == null) return;
@@ -431,24 +468,50 @@ public class SettingsTabPanel {
         context.draw();
         int btnX = r[0];
         int btnY = r[1];
+        int panelW = DROPDOWN_W + 24;
+        int panelH = ids.length * DROPDOWN_H + 4;
+        // 面板右缘对齐按钮右缘：向左展开（防溢出屏幕右侧）
+        int rightEdge = btnX + r[2];
+        int panelX = rightEdge - panelW;
+        CssfUi.drawRoundedRect(panelX, btnY + r[3] + 2, panelX + panelW, btnY + r[3] + 2 + panelH, 3,
+                0xF0141414, 0x55FFFFFF, 0.75f);
+        // ③ 逐行选项文字直接写入 framebuffer（落屏在面板之后，物理浮于其上）
         for (int i = 0; i < ids.length; i++) {
-            int optY = btnY + DROPDOWN_H + 2 + i * DROPDOWN_H;
-            boolean optHover = ModernUi.inRect(mouseX, mouseY, btnX, optY, DROPDOWN_W, DROPDOWN_H);
+            int optY = btnY + r[3] + 2 + 2 + i * DROPDOWN_H;
+            boolean optHover = ModernUi.inRect(mouseX, mouseY, panelX, optY, panelW, DROPDOWN_H);
             boolean selected = ids[i].equals(current);
-            // ② 不透明矩形直接写入 framebuffer（alpha 0xFF，物理盖住下层）
-            CssfUi.drawRoundedRect(btnX, optY, btnX + DROPDOWN_W, optY + DROPDOWN_H, 3,
-                    optHover ? ModernUi.BTN_BG_HOVER : ModernUi.CARD_BG,
-                    selected ? ModernUi.accent() : ModernUi.CARD_BORDER,
-                    selected ? 1f : 0.5f);
-            // ③ 文字直接写入 framebuffer（落屏在矩形之后，物理浮于其上）
-            CssfUi.drawTextImmediate(tr, (selected ? "§a✔ " : "") + labelFn.apply(ids[i]),
-                    btnX + 8, optY + 4, selected ? ModernUi.accent() : ModernUi.TEXT_PRIMARY, true);
+            if (optHover) {
+                context.fill(panelX + 1, optY, panelX + panelW - 1, optY + DROPDOWN_H, 0x30FFFFFF);
+            }
+            CssfUi.drawTextImmediate(tr, labelFn.apply(ids[i]),
+                    panelX + 8, optY + 4,
+                    selected ? 0xFFFFFFFF : 0xFFAAAAAA, selected);
         }
     }
 
+    /**
+     * 【作用】展开选项面板的命中判定（mouseClicked 与 drawOptionList 面板几何共用）：
+     *         面板右缘对齐按钮右缘向左展开（与 drawOptionList 同式），逐行判定命中选项序号。
+     * 【被谁使用】mouseClicked（模糊/界面模式下拉共用）。仅客户端。
+     * 参数：r 按钮命中矩形；optionCount 选项总数；mx/my 鼠标坐标
+     * 返回值：命中的选项序号；未命中面板区域返回 null
+     */
+    private static Integer pickDropdownOption(int[] r, int optionCount, double mx, double my) {
+        if (r == null) return null;
+        int panelW = DROPDOWN_W + 24;
+        int panelX = r[0] + r[2] - panelW;
+        int panelTop = r[1] + r[3] + 2;
+        for (int i = 0; i < optionCount; i++) {
+            int optY = panelTop + 2 + i * DROPDOWN_H;
+            if (ModernUi.inRect(mx, my, panelX, optY, panelW, DROPDOWN_H)) {
+                return i;
+            }
+        }
+        return null;
+    }
+
     /** 模糊模式 ID → 显示名（未知值兜底"毛玻璃"）。 */
-    private static String blurModeLabel(String mode) {
-        return switch (mode) {
+    private static String blurModeLabel(String mode) {        return switch (mode) {
             case ClientConfig.BLUR_GAUSSIAN -> LangUtil.trs("cssf.gui.settings.blur_gaussian");
             case ClientConfig.BLUR_BOX -> LangUtil.trs("cssf.gui.settings.blur_box");
             case ClientConfig.BLUR_MASK -> LangUtil.trs("cssf.gui.settings.blur_mask");
@@ -515,13 +578,9 @@ public class SettingsTabPanel {
             int[] r = blurDropdownRect;
             blurDropdownOpen = false;
             if (r != null) {
-                int optIndex = (int) ((mouseY - (r[1] + r[3] + 2)) / DROPDOWN_H);
-                boolean inColumn = mouseX >= r[0] && mouseX <= r[0] + r[2]
-                        && optIndex >= 0 && optIndex < BLUR_OPTION_IDS.length
-                        && mouseY >= r[1] + r[3] + 2 + optIndex * DROPDOWN_H
-                        && mouseY < r[1] + r[3] + 2 + (optIndex + 1) * DROPDOWN_H;
-                if (inColumn) {
-                    ClientConfig.setBlurMode(BLUR_OPTION_IDS[optIndex]);
+                Integer picked = pickDropdownOption(r, BLUR_OPTION_IDS.length, mouseX, mouseY);
+                if (picked != null) {
+                    ClientConfig.setBlurMode(BLUR_OPTION_IDS[picked]);
                     return true;
                 }
                 // 点在按钮上：仅收起并吞掉本次点击（防止穿透）
@@ -544,13 +603,9 @@ public class SettingsTabPanel {
             int[] r = uiModeDropdownRect;
             uiModeDropdownOpen = false;
             if (r != null) {
-                int optIndex = (int) ((mouseY - (r[1] + r[3] + 2)) / DROPDOWN_H);
-                boolean inColumn = mouseX >= r[0] && mouseX <= r[0] + r[2]
-                        && optIndex >= 0 && optIndex < UI_MODE_OPTION_IDS.length
-                        && mouseY >= r[1] + r[3] + 2 + optIndex * DROPDOWN_H
-                        && mouseY < r[1] + r[3] + 2 + (optIndex + 1) * DROPDOWN_H;
-                if (inColumn) {
-                    ClientConfig.setUiMode(UI_MODE_OPTION_IDS[optIndex]);
+                Integer picked = pickDropdownOption(r, UI_MODE_OPTION_IDS.length, mouseX, mouseY);
+                if (picked != null) {
+                    ClientConfig.setUiMode(UI_MODE_OPTION_IDS[picked]);
                     return true;
                 }
                 // 点在按钮上：仅收起并吞掉本次点击（防止穿透）

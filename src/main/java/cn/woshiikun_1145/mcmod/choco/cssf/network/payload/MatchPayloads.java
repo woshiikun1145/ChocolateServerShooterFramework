@@ -384,7 +384,10 @@ public final class MatchPayloads {
             int remainingSeconds, // 本步剩余秒数（DONE 时为 0）
             int yesVotes,         // 开局投票实时同意票数（仅 START_VOTE 携带，其余步骤为 0）
             int noVotes,          // 开局投票实时反对票数（仅 START_VOTE 携带，其余步骤为 0）
-            int totalVoters       // 开局投票资格人数（仅 START_VOTE 携带，其余步骤为 0）
+            int totalVoters,      // 开局投票资格人数（仅 START_VOTE 携带，其余步骤为 0）
+            String playersJson,   // 已匹配玩家名单 JSON（名字数组 ["p1","p2"]；DONE 时为空）
+            String votesJson      // 投票状况 JSON {"yes":["p1"],"no":["p2"],"abstain":["p3"]}
+                                  // （开局投票=是/否/弃权名单，名牌投票=显示/隐藏/弃权名单；其余步骤空）
     ) implements CustomPayload {
 
         public static final String STEP_START_VOTE = "START_VOTE";
@@ -397,7 +400,10 @@ public final class MatchPayloads {
                 Identifier.of("cssf", "match_ready")
         );
 
-        // 【作用】编解码器：step + 地图/模式显示名 + 剩余秒数 + 实时票数字段与 PacketByteBuf 互转
+        // 名单/投票状况 JSON 字节上限（数十人名级别，4096 兜底足够）
+        private static final int MAX_READY_JSON_BYTES = 4096;
+
+        // 【作用】编解码器：step + 地图/模式显示名 + 剩余秒数 + 实时票数 + 名单/投票状况 JSON
         public static final PacketCodec<PacketByteBuf, MatchReadyPayload> CODEC = PacketCodec.of(
                 (payload, buf) -> {
                     buf.writeString(NetworkHandler.truncateByUtf8Bytes(payload.step() == null ? "" : payload.step(), 16), 16);
@@ -407,6 +413,10 @@ public final class MatchPayloads {
                     buf.writeVarInt(Math.max(0, payload.yesVotes()));
                     buf.writeVarInt(Math.max(0, payload.noVotes()));
                     buf.writeVarInt(Math.max(0, payload.totalVoters()));
+                    buf.writeString(NetworkHandler.truncateByUtf8Bytes(
+                            payload.playersJson() == null ? "" : payload.playersJson(), MAX_READY_JSON_BYTES), MAX_READY_JSON_BYTES);
+                    buf.writeString(NetworkHandler.truncateByUtf8Bytes(
+                            payload.votesJson() == null ? "" : payload.votesJson(), MAX_READY_JSON_BYTES), MAX_READY_JSON_BYTES);
                 },
                 buf -> new MatchReadyPayload(
                         buf.readString(16),
@@ -415,7 +425,9 @@ public final class MatchPayloads {
                         buf.readVarInt(),
                         buf.readVarInt(),
                         buf.readVarInt(),
-                        buf.readVarInt()
+                        buf.readVarInt(),
+                        buf.readString(MAX_READY_JSON_BYTES),
+                        buf.readString(MAX_READY_JSON_BYTES)
                 )
         );
 

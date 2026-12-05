@@ -40,9 +40,10 @@ public interface VoteApi {
             int remainingSeconds
     ) {}
 
-    // 投票类型：加时赛 / 踢人
+    // 投票类型：加时赛 / 踢人 / 暂停（暂停投票为队伍内部投票，仅发起队成员可投）
     enum VoteType {
         OVERTIME,
-        KICK
+        KICK,
+        PAUSE
     }
 }

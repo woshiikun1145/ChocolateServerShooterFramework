@@ -11,6 +11,7 @@ import cn.woshiikun_1145.mcmod.choco.cssf.data.MatchSession;
 import cn.woshiikun_1145.mcmod.choco.cssf.data.PlayerProfile;
 import cn.woshiikun_1145.mcmod.choco.cssf.match.MatchManager;
 import cn.woshiikun_1145.mcmod.choco.cssf.match.MatchScheduler;
+import cn.woshiikun_1145.mcmod.choco.cssf.match.PauseManager;
 import cn.woshiikun_1145.mcmod.choco.cssf.match.QueueManager;
 import cn.woshiikun_1145.mcmod.choco.cssf.match.VoteManager;
 import cn.woshiikun_1145.mcmod.choco.cssf.network.CommandHintCache;
@@ -77,7 +78,7 @@ import java.util.regex.Pattern;
  * /cssf vote     kick &lt;玩家&gt; / kickyes / kickno
  * /cssf config / reload                                             （OP≥2）
  * /cssf data     get player|clan|map|global / edit player|clan|map|global / create player|clan / cover player|clan / restore bags / delete player|clan|map   （OP≥2，支持离线玩家）
- * /cssf debug    hud_test &lt;mvp_banner|victory_banner|match_info_hud&gt; &lt;t|f&gt; / bandwidth start|stop|get|view / exception_protect_test [confirm] / allow_c4 to_be_planted_freely &lt;t|f&gt; / item_parse_test &lt;物品串&gt; / audio_test &lt;c4_defuse|c4_explosion|t_win|ct_win&gt; / read_errs（保护模式可用）/ get_logs &lt;fatalerr|latest|all&gt;（保护模式可用）/ restart_cssf（仅保护模式可用）  （OP≥2 调试）
+ * /cssf debug    hud_test match_info_hud &lt;t|f&gt; / bandwidth start|stop|get|view / exception_protect_test [confirm] / allow_c4 to_be_planted_freely &lt;t|f&gt; / item_parse_test &lt;物品串&gt; / audio_test &lt;c4_defuse|c4_explosion|t_win|ct_win&gt; / read_errs（保护模式可用）/ get_logs &lt;fatalerr|latest|all&gt;（保护模式可用）/ restart_cssf（仅保护模式可用）  （OP≥2 调试；纯客户端演示分支见客户端本地命令 ClientDebugCommands）
  * </pre>
  * 每个节点按 registerXxx 方法拆分注册，执行逻辑为独立静态方法，便于增删子命令。
  */
@@ -169,33 +170,15 @@ public class ModCommands {
                 .requires(source -> source.hasPermissionLevel(2))
                 .executes(usage(LangUtil.trs("cssf.cmd.usage.debug")));
 
-        // ----- hud_test：HUD 显示调试（横幅/比赛信息栏，演示数据，仅作用于执行者自己的客户端） -----
+        // ----- hud_test：HUD 显示调试（match_info_hud 强制广播真实首个对局信息栏，仅服务端负责） -----
+        // 纯客户端演示分支（mvp_banner/victory_banner/spectate_ui/vote/match_succeeded）已迁移到
+        // 客户端本地命令（client/command/ClientDebugCommands），同名 /cssf debug 路径本地执行不经过服务端
         debug.then(CommandManager.literal("hud_test")
                 .executes(usage(LangUtil.trs("cssf.cmd.usage.debug_hud_test")))
-                .then(CommandManager.literal("mvp_banner")
-                        .then(CommandManager.argument("enabled", StringArgumentType.word())
-                                .suggests(ModCommands::suggestDebugToggle)
-                                .executes(guard("debug.hud_test.mvp_banner", ctx -> debugHudTest(ctx, "mvp_banner")))))
-                .then(CommandManager.literal("victory_banner")
-                        .then(CommandManager.argument("enabled", StringArgumentType.word())
-                                .suggests(ModCommands::suggestDebugToggle)
-                                .executes(guard("debug.hud_test.victory_banner", ctx -> debugHudTest(ctx, "victory_banner")))))
                 .then(CommandManager.literal("match_info_hud")
                         .then(CommandManager.argument("enabled", StringArgumentType.word())
                                 .suggests(ModCommands::suggestDebugToggle)
-                                .executes(guard("debug.hud_test.match_info_hud", ModCommands::debugMatchInfoHud))))
-                // 【作用】spectate_ui：观察者 OB HUD 调试预览（本地模拟数据：顶部对局面板 + 左右花名册，
-                //        含死亡 0.5 秒过渡演示与战队/阵营面板头判定演示，不影响真实对局 HUD）
-                .then(CommandManager.literal("spectate_ui")
-                        .then(CommandManager.argument("enabled", StringArgumentType.word())
-                                .suggests(ModCommands::suggestDebugToggle)
-                                .executes(guard("debug.hud_test.spectate_ui", ctx -> debugHudTest(ctx, "spectate_ui")))))
-                // match_succeeded：模拟匹配成功后的界面（跳过开局投票，从队伍偏好到名牌投票到加入对局播报）
-                .then(CommandManager.literal("match_succeeded")
-                        .executes(guard("debug.hud_test.match_succeeded", ModCommands::debugMatchSucceeded)))
-                // vote：向执行者客户端发送一个模拟投票 HUD 面板（30 秒本地倒计时，到时自动滑出）
-                .then(CommandManager.literal("vote")
-                        .executes(guard("debug.hud_test.vote", ModCommands::debugVoteHud))));
+                                .executes(guard("debug.hud_test.match_info_hud", ModCommands::debugMatchInfoHud)))));
 
         // ----- bandwidth：服务器带宽记录 -----
         debug.then(CommandManager.literal("bandwidth")
@@ -210,11 +193,6 @@ public class ModCommands {
                 .executes(guard("debug.exception_protect_test", ctx -> exceptionProtectTest(ctx, false)))
                 .then(CommandManager.literal("confirm")
                         .executes(guard("debug.exception_protect_test.confirm", ctx -> exceptionProtectTest(ctx, true)))));
-
-        // ----- exception_protect_test_client：向执行者客户端发送测试异常触发包，
-        //       走客户端保护模式完整流程（控制台堆栈 + client_fatalerr.log + 保护弹窗 + 快速重启） -----
-        debug.then(CommandManager.literal("exception_protect_test_client")
-                .executes(guard("debug.exception_protect_test_client", ModCommands::debugExceptionProtectTestClient)));
 
         // ----- allow_c4：C4 安放限制开关（to_be_planted_freely = T 可在任意位置安放，不要求站在包点内） -----
         debug.then(CommandManager.literal("allow_c4")
@@ -609,86 +587,6 @@ public class ModCommands {
     }
 
     /**
-     * debug hud_test match_succeeded：模拟匹配成功后的界面（调试）——
-     * 对执行者单人触发两步确认流程（队伍偏好 → 名牌投票，各 10 秒），
-     * 结算只播报不真正开局；用于预览 MatchReadyScreen 各阶段界面。
-     * 【被谁使用】registerDebug 的 hud_test match_succeeded 分支。仅服务端。
-     */
-    private static int debugMatchSucceeded(CommandContext<ServerCommandSource> ctx) {
-        if (!(ctx.getSource().getEntity() instanceof ServerPlayerEntity executor)) {
-            ctx.getSource().sendMessage(LangUtil.tr("cssf.cmd.debug.matchflow_player_only"));
-            return 0;
-        }
-        cn.woshiikun_1145.mcmod.choco.cssf.match.MatchStartFlow.getInstance().startDebugFlow(executor);
-        return 1;
-    }
-
-    /**
-     * debug hud_test vote：向执行者客户端发送一个模拟投票 HUD 面板（调试）——
-     * 30 秒本地倒计时，到时客户端自动按未通过处理并滑出，无需服务端清理。
-     * 【被谁使用】registerDebug 的 hud_test vote 分支。仅服务端。
-     */
-    private static int debugVoteHud(CommandContext<ServerCommandSource> ctx) {
-        if (!(ctx.getSource().getEntity() instanceof ServerPlayerEntity executor)) {
-            ctx.getSource().sendMessage(LangUtil.tr("cssf.cmd.debug.votehud_player_only"));
-            return 0;
-        }
-        cn.woshiikun_1145.mcmod.choco.cssf.network.NetworkHandler.sendVoteHudTo(
-                java.util.List.of(executor.getUuid()), uuid -> -1,
-                new cn.woshiikun_1145.mcmod.choco.cssf.network.payload.MatchPayloads.VoteHudPayload(
-                        cn.woshiikun_1145.mcmod.choco.cssf.network.payload.MatchPayloads.VoteHudPayload.VoteHudEvent.START,
-                        "debug-vote", LangUtil.trs("cssf.cmd.debug.votehud_title"), LangUtil.trs("cssf.cmd.debug.votehud_source"),
-                        0, 0, 30, -1, false));
-        ctx.getSource().sendMessage(LangUtil.tr("cssf.cmd.debug.votehud_sent"));
-        return 1;
-    }
-
-    /**
-     * debug exception_protect_test_client：向执行者客户端发送测试异常触发包（调试）——
-     * 客户端收到后抛出一次测试异常，走客户端保护模式完整流程
-     * （控制台堆栈 + client_fatalerr.log + 保护弹窗 + 快速重启选项），不崩溃游戏。
-     * 【被谁使用】registerDebug 的 exception_protect_test_client 分支。仅服务端。
-     */
-    private static int debugExceptionProtectTestClient(CommandContext<ServerCommandSource> ctx) {
-        if (!(ctx.getSource().getEntity() instanceof ServerPlayerEntity executor)) {
-            ctx.getSource().sendMessage(LangUtil.tr("cssf.cmd.debug.exctest_player_only"));
-            return 0;
-        }
-        cn.woshiikun_1145.mcmod.choco.cssf.network.NetworkHandler.sendClientExceptionTest(executor);
-        ctx.getSource().sendMessage(LangUtil.tr("cssf.cmd.debug.exctest_sent"));
-        return 1;
-    }
-
-    /**
-     * debug hud_test <mvp_banner|victory_banner> <t|f>：非对局时显示/关闭 HUD 横幅调试
-     * （演示数据：胜利横幅"T 胜利/回合结束"，MVP 横幅 Steve + 演示曲目）。
-     * 横幅为客户端渲染：经 PopupPayload 的 HUDTEST: 前缀通道下发执行者，仅作用于执行者自己的客户端。
-     * 【被谁使用】registerDebug 的 hud_test 分支（两个字面量子命令共用本执行器）。
-     */
-    private static int debugHudTest(CommandContext<ServerCommandSource> ctx, String target) {
-        if (!(ctx.getSource().getEntity() instanceof ServerPlayerEntity executor)) {
-            ctx.getSource().sendMessage(LangUtil.tr("cssf.cmd.debug.hudtest_player_only"));
-            return 0;
-        }
-        String arg = StringArgumentType.getString(ctx, "enabled").trim().toLowerCase();
-        Boolean enable = switch (arg) {
-            case "t", "true", "1", "开" -> true;
-            case "f", "false", "0", "关" -> false;
-            default -> null;
-        };
-        if (enable == null) {
-            ctx.getSource().sendMessage(LangUtil.tr("cssf.cmd.debug.hudtest_usage"));
-            return 0;
-        }
-        cn.woshiikun_1145.mcmod.choco.cssf.network.NetworkHandler.deliverMessage(
-                executor, "HUDTEST:" + target + (enable ? ":t" : ":f"));
-        ctx.getSource().sendMessage(Text.literal(enable
-                ? LangUtil.trs("cssf.cmd.debug.hudtest_on", target, target)
-                : LangUtil.trs("cssf.cmd.debug.hudtest_off", target)));
-        return 1;
-    }
-
-    /**
      * debug bandwidth <start|stop|get|view>：服务器带宽记录（Netty 管线字节统计）。
      * 【被谁使用】registerDebug 的 bandwidth 分支（四个字面量子命令共用本执行器）。
      */
@@ -845,6 +743,20 @@ public class ModCommands {
                         .suggests(ModCommands::suggestSessionIds)
                         .executes(guard("match.forceend", ModCommands::forceEndSession))));
 
+        // pause <id>：管理员强制不限时暂停对局（HUD 时间位显示 --:--；/cssf match resume 恢复）
+        match.then(CommandManager.literal("pause")
+                .requires(source -> source.hasPermissionLevel(2))
+                .then(CommandManager.argument("id", StringArgumentType.string())
+                        .suggests(ModCommands::suggestSessionIds)
+                        .executes(guard("match.pause", ModCommands::forcePauseSession))));
+
+        // resume <id>：管理员恢复被暂停的对局（含强制暂停/暂停投票/断线暂停）
+        match.then(CommandManager.literal("resume")
+                .requires(source -> source.hasPermissionLevel(2))
+                .then(CommandManager.argument("id", StringArgumentType.string())
+                        .suggests(ModCommands::suggestSessionIds)
+                        .executes(guard("match.resume", ModCommands::forceResumeSession))));
+
         cssf.then(match);
     }
 
@@ -883,6 +795,30 @@ public class ModCommands {
                             VoteManager.getInstance().startKickVote(player, target);
                             return 1;
                         }))));
+
+        vote.then(CommandManager.literal("pause")
+                .executes(guard("vote.pause", ctx -> {
+                    ServerPlayerEntity player = requirePlayer(ctx);
+                    if (player == null) return 0;
+                    VoteManager.getInstance().startPauseVote(player);
+                    return 1;
+                })));
+
+        vote.then(CommandManager.literal("pauseyes")
+                .executes(guard("vote.pauseyes", ctx -> {
+                    ServerPlayerEntity player = requirePlayer(ctx);
+                    if (player == null) return 0;
+                    VoteManager.getInstance().handlePauseVoteInput(player, true);
+                    return 1;
+                })));
+
+        vote.then(CommandManager.literal("pauseno")
+                .executes(guard("vote.pauseno", ctx -> {
+                    ServerPlayerEntity player = requirePlayer(ctx);
+                    if (player == null) return 0;
+                    VoteManager.getInstance().handlePauseVoteInput(player, false);
+                    return 1;
+                })));
 
         cssf.then(vote);
     }
@@ -2922,8 +2858,14 @@ public class ModCommands {
      * 【作用】/cssf match forceend <ID>（OP≥2）：按完整或前缀匹配对局 ID 强制结束指定对局（前缀命中多个时列出让管理员细化）。
      * 【被谁使用】ModCommands 内部：registerMatch 挂接的命令执行体。
      */
-    private static int forceEndSession(CommandContext<ServerCommandSource> context) {
-        String sessionId = StringArgumentType.getString(context, "id");
+    /**
+     * 【作用】按命令参数 id 解析对局会话（精确 → 8 位前缀唯一匹配）；
+     *         未找到/多义时已向命令源发送提示并返回 null（多义时列出候选短 ID）。
+     * 【被谁使用】forceEndSession / forcePauseSession / forceResumeSession（match 子命令共用）。仅服务端。
+     * 参数：context 命令上下文；sessionId 参数原文（完整 UUID 或 8 位短 ID 前缀）
+     * 返回值：命中的会话；null=未找到或多义（提示已发送）
+     */
+    private static MatchSession resolveSessionByArg(CommandContext<ServerCommandSource> context, String sessionId) {
         MatchManager matchManager = MatchManager.getInstance();
         MatchSession session = matchManager.getSession(sessionId);
 
@@ -2944,14 +2886,19 @@ public class ModCommands {
                             "cssf.cmd.match.forceend_candidate",
                             s.getMapName(), s.getSessionId().substring(0, 8)));
                 }
-                return 0;
+                return null;
             }
         }
 
         if (session == null) {
             context.getSource().sendMessage(LangUtil.tr("cssf.cmd.match.session_not_found", sessionId));
-            return 0;
         }
+        return session;
+    }
+
+    private static int forceEndSession(CommandContext<ServerCommandSource> context) {
+        MatchSession session = resolveSessionByArg(context, StringArgumentType.getString(context, "id"));
+        if (session == null) return 0;
         if (session.getPhase() == MatchSession.GamePhase.ENDED) {
             context.getSource().sendMessage(LangUtil.tr("cssf.cmd.match.session_ended"));
             return 1;
@@ -2959,6 +2906,51 @@ public class ModCommands {
 
         MatchManager.getInstance().endMatch(session, LangUtil.trs("cssf.cmd.match.forceend_reason"), 0);
         context.getSource().sendMessage(LangUtil.tr("cssf.cmd.match.forceend_done",
+                session.getSessionId().substring(0, 8)));
+        return 1;
+    }
+
+    /**
+     * 【作用】管理员强制不限时暂停对局（/cssf match pause <id>）：写入 FORCE 暂停原因
+     *         （剩余秒数 -1，HUD 时间位显示 --:--），恢复走 /cssf match resume。
+     * 【被谁使用】registerMatch（match pause 命令分发）。仅服务端。
+     * 参数：context 命令上下文（含 id 参数）
+     * 返回值：命令结果（1=成功 / 0=未执行）
+     */
+    private static int forcePauseSession(CommandContext<ServerCommandSource> context) {
+        MatchSession session = resolveSessionByArg(context, StringArgumentType.getString(context, "id"));
+        if (session == null) return 0;
+        if (session.getPhase() == MatchSession.GamePhase.ENDED) {
+            context.getSource().sendMessage(LangUtil.tr("cssf.cmd.match.session_ended"));
+            return 1;
+        }
+        if (session.isPaused()) {
+            context.getSource().sendMessage(LangUtil.tr("cssf.msg.pause.already_paused"));
+            return 0;
+        }
+
+        PauseManager.getInstance().applyPause(session, MatchSession.PauseReason.FORCE, -1, 0);
+        context.getSource().sendMessage(LangUtil.tr("cssf.cmd.match.pause_done",
+                session.getSessionId().substring(0, 8)));
+        return 1;
+    }
+
+    /**
+     * 【作用】管理员恢复被暂停的对局（/cssf match resume <id>）：清空暂停状态并恢复对局推进。
+     * 【被谁使用】registerMatch（match resume 命令分发）。仅服务端。
+     * 参数：context 命令上下文（含 id 参数）
+     * 返回值：命令结果（1=成功 / 0=未执行）
+     */
+    private static int forceResumeSession(CommandContext<ServerCommandSource> context) {
+        MatchSession session = resolveSessionByArg(context, StringArgumentType.getString(context, "id"));
+        if (session == null) return 0;
+        if (!session.isPaused()) {
+            context.getSource().sendMessage(LangUtil.tr("cssf.msg.pause.not_paused"));
+            return 0;
+        }
+
+        PauseManager.getInstance().resume(session);
+        context.getSource().sendMessage(LangUtil.tr("cssf.cmd.match.resume_done",
                 session.getSessionId().substring(0, 8)));
         return 1;
     }
