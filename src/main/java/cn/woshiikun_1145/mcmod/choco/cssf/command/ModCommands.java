@@ -78,7 +78,7 @@ import java.util.regex.Pattern;
  * /cssf vote     kick &lt;玩家&gt; / kickyes / kickno
  * /cssf config / reload                                             （OP≥2）
  * /cssf data     get player|clan|map|global / edit player|clan|map|global / create player|clan / cover player|clan / restore bags / delete player|clan|map   （OP≥2，支持离线玩家）
- * /cssf debug    hud_test match_info_hud &lt;t|f&gt; / bandwidth start|stop|get|view / exception_protect_test [confirm] / allow_c4 to_be_planted_freely &lt;t|f&gt; / item_parse_test &lt;物品串&gt; / audio_test &lt;c4_defuse|c4_explosion|t_win|ct_win&gt; / read_errs（保护模式可用）/ get_logs &lt;fatalerr|latest|all&gt;（保护模式可用）/ restart_cssf（仅保护模式可用）  （OP≥2 调试；纯客户端演示分支见客户端本地命令 ClientDebugCommands）
+ * /cssf debug    hud_test match_info_hud &lt;t|f&gt; / bandwidth start|stop|get|view / exception_protect_test [confirm] / allow_c4 to_be_planted_freely &lt;t|f&gt; / item_parse_test &lt;物品串&gt; / audio_test &lt;c4_defuse|c4_explosion|t_win|ct_win&gt; / read_errs（保护模式可用）/ get_logs &lt;fatalerr|latest|all&gt;（保护模式可用）/ restart_cssf（仅保护模式可用）  （OP≥2 调试；纯客户端演示分支在独立根命令 /cssfc debug，见 ClientDebugCommands）
  * </pre>
  * 每个节点按 registerXxx 方法拆分注册，执行逻辑为独立静态方法，便于增删子命令。
  */

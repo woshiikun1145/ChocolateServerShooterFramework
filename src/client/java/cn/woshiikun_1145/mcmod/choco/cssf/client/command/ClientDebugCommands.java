@@ -18,13 +18,14 @@ import net.minecraft.client.MinecraftClient;
 import net.minecraft.text.Text;
 
 /**
- * 【作用】客户端本地调试命令（/cssf debug 的纯客户端演示分支，无需服务端参与）：
+ * 【作用】客户端本地调试命令（/cssfc debug，根节点独立于服务端 /cssf，纯客户端演示分支无需服务端参与）：
  *         exception_protect_test_client（触发客户端保护模式完整流程）、
  *         hud_test mvp_banner|victory_banner|spectate_ui <t|f>（HUD 演示数据开关）、
  *         hud_test vote（模拟投票 HUD 面板）、hud_test match_succeeded（本地驱动
  *         匹配成功确认界面三阶段流程模拟：队伍偏好 → 名牌投票 → 结算播报，不开局）。
- *         客户端命令树与服务端命令树同名共存：本类注册的路径本地执行不发服务器，
- *         服务端独有的分支（如 hud_test match_info_hud）不受影响。
+ *         根节点 /cssfc 与服务端命令树零交集：Fabric 客户端命令按根节点拦截且同名根
+ *         不合并 Tab 补全，独立根节点保证服务端 /cssf 全部子命令（含 hud_test
+ *         match_info_hud）可达、客户端命令 Tab 补全正常。
  * 【被谁使用】CssfClient#onInitializeClient（注册回调）。仅客户端。
  */
 @Environment(EnvType.CLIENT)
@@ -32,6 +33,10 @@ public final class ClientDebugCommands {
 
     /** 模拟投票 HUD 的面板 id（与服务端真实投票 id 空间隔离，END 时按 id 滑出） */
     private static final String DEBUG_VOTE_ID = "debug-vote";
+
+    /** 【作用】hud_test 开关参数的 Tab 补全建议（与服务端 suggestDebugToggle 同口径）。 */
+    private static final com.mojang.brigadier.suggestion.SuggestionProvider<net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource> TOGGLE_SUGGESTIONS =
+            (ctx, builder) -> builder.suggest("t").suggest("f").suggest("true").suggest("false").buildFuture();
 
     // ==================== match_succeeded 本地流程模拟状态 ====================
     // 0=未进行；1=TEAM 阶段展示中；2=NAMETAGS 阶段展示中（客户端 tick 推进，10 秒一步）
@@ -46,25 +51,31 @@ public final class ClientDebugCommands {
 
     /**
      * 【作用】注册客户端调试命令树与 match_succeeded 模拟流程的 tick 推进。
+     *         根节点使用独立的 §e/cssfc§r（CSSF Client）：Fabric 客户端命令按根节点拦截，
+     *         若与服务端 /cssf 同名会吞掉服务端独有子命令（如 hud_test match_info_hud
+     *         报客户端语法错误不可达）且 Tab 补全不合并——独立根节点后服务端命令不受影响。
      * 【被谁使用】CssfClient#onInitializeClient。仅客户端。
      * 参数：无
      * 返回值：无
      */
     public static void register() {
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) -> dispatcher.register(
-                ClientCommandManager.literal("cssf")
+                ClientCommandManager.literal("cssfc")
                         .then(ClientCommandManager.literal("debug")
                                 .then(ClientCommandManager.literal("exception_protect_test_client")
                                         .executes(ClientDebugCommands::runExceptionProtectTest))
                                 .then(ClientCommandManager.literal("hud_test")
                                         .then(ClientCommandManager.literal("mvp_banner")
                                                 .then(ClientCommandManager.argument("enabled", StringArgumentType.word())
+                                                        .suggests(TOGGLE_SUGGESTIONS)
                                                         .executes(ctx -> runHudTest(ctx, "mvp_banner"))))
                                         .then(ClientCommandManager.literal("victory_banner")
                                                 .then(ClientCommandManager.argument("enabled", StringArgumentType.word())
+                                                        .suggests(TOGGLE_SUGGESTIONS)
                                                         .executes(ctx -> runHudTest(ctx, "victory_banner"))))
                                         .then(ClientCommandManager.literal("spectate_ui")
                                                 .then(ClientCommandManager.argument("enabled", StringArgumentType.word())
+                                                        .suggests(TOGGLE_SUGGESTIONS)
                                                         .executes(ctx -> runHudTest(ctx, "spectate_ui"))))
                                         .then(ClientCommandManager.literal("vote")
                                                 .executes(ClientDebugCommands::runVoteHudTest))
