@@ -2,7 +2,6 @@ package cn.woshiikun_1145.mcmod.choco.cssf.bomb;
 
 import cn.woshiikun_1145.mcmod.choco.cssf.data.MatchSession;
 import cn.woshiikun_1145.mcmod.choco.cssf.config.MapConfig;
-import cn.woshiikun_1145.mcmod.choco.cssf.network.NetworkHandler;
 import cn.woshiikun_1145.mcmod.choco.cssf.util.LangUtil;
 import cn.woshiikun_1145.mcmod.choco.cssf.sound.ModSounds;
 import net.minecraft.entity.damage.DamageSource;
@@ -32,8 +31,8 @@ public class C4DamageCalculator {
     private C4DamageCalculator() {}
 
     /**
-     * 【作用】对局内 C4 爆炸入口：以安放位置为中心对**对局全员**结算伤害，播放无破坏爆炸
-     *         视觉/音效，广播爆炸提示。
+     * 【作用】对局内 C4 爆炸入口：以安放位置为中心对**对局全员**结算伤害，
+     *         播放无破坏爆炸视觉/音效。
      * 【被谁使用】BombRoundManager#detonateBomb。仅服务端。
      */
     public static void detonate(ServerWorld world, MatchSession session, MapConfig config) {
@@ -43,9 +42,6 @@ public class C4DamageCalculator {
         Vec3d center = new Vec3d(pos[0] + 0.5, pos[1] + 0.5, pos[2] + 0.5);
 
         explodeAt(world, center, settings, session);
-
-        // 广播不含包点位置（与安放广播口径一致）
-        NetworkHandler.broadcastToMatch(session, LangUtil.trs("cssf.msg.bomb.exploded_broadcast"));
     }
 
     /**

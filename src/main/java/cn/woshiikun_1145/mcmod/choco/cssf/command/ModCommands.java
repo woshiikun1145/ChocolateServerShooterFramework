@@ -547,7 +547,6 @@ public class ModCommands {
         BombInteractionManager.setFreePlantingAllowed(enable);
         if (enable) {
             ctx.getSource().sendMessage(LangUtil.tr("cssf.cmd.debug.allowc4_on"));
-            ctx.getSource().sendMessage(LangUtil.tr("cssf.cmd.debug.allowc4_on_hint"));
         } else {
             ctx.getSource().sendMessage(LangUtil.tr("cssf.cmd.debug.allowc4_off"));
         }
