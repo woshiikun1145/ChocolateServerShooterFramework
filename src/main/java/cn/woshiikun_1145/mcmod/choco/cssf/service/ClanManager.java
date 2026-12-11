@@ -716,6 +716,9 @@ public class ClanManager {
     }
 
     // 【作用】把全部战队原子写盘（先写 .tmp 再 ATOMIC_MOVE 替换，崩溃不产生半写文件）
+    // 【修改】异常捕获扩为 IOException | RuntimeException：GSON.toJson 抛 JsonIOException
+    //        （RuntimeException）——此前只捕 IOException，异常上抛会中断战队变更调用链
+    //        （命令报错、对局结算中断）；与 InventoryManager.saveBags 同口径兜底
     private void save() {
         if (loadFailed) return; // 加载失败绝不覆盖用户文件
         Path file = dataFile();
@@ -732,7 +735,7 @@ public class ClanManager {
             }
             // 战队数据已变更：广播最新"战队名→成员名"提示快照，刷新客户端 Tab 补全缓存
             NetworkHandler.broadcastClanHints();
-        } catch (IOException e) {
+        } catch (IOException | RuntimeException e) {
             Cssf.LOGGER.error("[CSSF - ClanManager] Failed to save clans.json", e);
         }
     }

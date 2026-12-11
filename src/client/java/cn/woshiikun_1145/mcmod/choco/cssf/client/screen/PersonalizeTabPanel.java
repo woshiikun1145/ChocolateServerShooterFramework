@@ -167,6 +167,15 @@ public class PersonalizeTabPanel {
         // 使其成为合法 6 位色值（如 66CCF → 66CCF0、99BE → 99BE00）；输入框内容保持
         // 原样不回写（避免补位字符打断继续输入），实际应用的色值以补零后为准。
         // 与已保存主题色不同时给出暂存提示（reloadDraft 回显相同值不提示）
+        // 【修改】注册时机后移至初值回显与 reloadDraft 之后：此前先挂 listener 再用字段
+        //        初值（默认色）setText，程序赋值被 listener 当成用户修改——已保存主题色
+        //        ≠ 默认色时误报"已暂存主题色"（status 保留 5 秒，恰逢切换子页时可见，
+        //        表现为"没改主题色却出现暂存提示"）
+        idField = makeField(LangUtil.trs("cssf.gui.personalize.id_hint"));
+        idField.setMaxLength(PlayerProfile.MAX_AVATAR_ID_LENGTH);
+
+        hexField.setText(draftTheme);
+        reloadDraft();
         hexField.setChangedListener(s -> {
             String t = s.trim();
             if (!t.isEmpty() && t.matches("[0-9a-fA-F]{1,6}")) {
@@ -176,11 +185,6 @@ public class PersonalizeTabPanel {
                 }
             }
         });
-        idField = makeField(LangUtil.trs("cssf.gui.personalize.id_hint"));
-        idField.setMaxLength(PlayerProfile.MAX_AVATAR_ID_LENGTH);
-
-        hexField.setText(draftTheme);
-        reloadDraft();
     }
 
     /** 创建自绘文本输入框（可见性/几何由绘制流程每帧指定，渲染经宿主浮层统一执行）。 */

@@ -112,10 +112,16 @@ public class PlayerDataManager {
     }
 
     // 【作用】把单个档案原子写盘（先写 .tmp 再 ATOMIC_MOVE 替换）；损坏档案跳过不写
+    // 【修改】异常捕获扩为 IOException | RuntimeException：gson.toJson 对不可序列化数据抛
+    //        JsonIOException（RuntimeException）——此前只捕 IOException，异常上抛会中断
+    //        saveAll 循环（排在后面的玩家档案全部不保存，表现为"重启后数据可能没保存"）
+    //        并触发运行时的全局保护模式；与 InventoryManager.saveBags 同口径兜底
     private void saveProfile(UUID uuid) {
         if (corruptedProfiles.contains(uuid)) {
-            // 损坏档案跳过写盘，防止用内存档案覆盖损坏文件（历史战绩待管理员恢复）
-            Cssf.LOGGER.debug("[CSSF - PlayerDataManager] Skipped saving corrupted profile for {}", uuid);
+            // 损坏档案跳过写盘，防止用内存档案覆盖损坏文件（历史战绩待管理员恢复）：
+            // WARN 级别确保可见（此前 debug 级导致"为什么数据没保存"无从排查）
+            Cssf.LOGGER.warn("[CSSF - PlayerDataManager] Skipped saving corrupted profile {} " +
+                    "(fix or /cssf data cover to reset)", uuid);
             return;
         }
         PlayerProfile profile = profiles.get(uuid);
@@ -126,8 +132,9 @@ public class PlayerDataManager {
         // 先写临时文件再原子替换，避免崩溃/断电产生半写损坏 JSON
         try (Writer writer = new OutputStreamWriter(Files.newOutputStream(tmp), StandardCharsets.UTF_8)) {
             gson.toJson(profile, writer);
-        } catch (IOException e) {
+        } catch (IOException | RuntimeException e) {
             Cssf.LOGGER.error("[CSSF - PlayerDataManager] Failed to save profile for {}", uuid, e);
+            tryDeleteQuietly(tmp);
             return;
         }
         try {
@@ -137,7 +144,17 @@ public class PlayerDataManager {
                 Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
             } catch (IOException e2) {
                 Cssf.LOGGER.error("[CSSF - PlayerDataManager] Failed to replace profile file for {}", uuid, e2);
+                tryDeleteQuietly(tmp);
             }
+        }
+    }
+
+    // 【作用】静默删除写盘失败残留的 .tmp 文件（删除失败忽略，不影响主流程）
+    // 【被谁使用】saveProfile（序列化/替换失败时清理残留）。仅服务端。
+    private void tryDeleteQuietly(Path tmp) {
+        try {
+            Files.deleteIfExists(tmp);
+        } catch (IOException ignored) {
         }
     }
 
@@ -435,11 +452,25 @@ public class PlayerDataManager {
     // ==================== 批量操作 ====================
 
     // 【作用】停服时把全部档案落盘（Cssf 服务器停止事件调用）
+    // 【修改】逐档案异常隔离：此前一个档案序列化异常会中断整个循环，排在后面的玩家档案
+    //        全部不保存（SERVER_STOPPING 外层 catch 只保证服务器不崩）——表现为"重启后
+    //        部分玩家数据丢失"；现单档案失败仅记录，其余照常落盘并统计失败数
     public void saveAll() {
+        int failed = 0;
         for (UUID uuid : profiles.keySet()) {
-            saveProfile(uuid);
+            try {
+                saveProfile(uuid);
+            } catch (RuntimeException e) {
+                failed++;
+                Cssf.LOGGER.error("[CSSF - PlayerDataManager] Unexpected error saving profile {}", uuid, e);
+            }
         }
-        Cssf.LOGGER.info("[CSSF - PlayerDataManager] Saved {} player profiles", profiles.size());
+        if (failed > 0) {
+            Cssf.LOGGER.error("[CSSF - PlayerDataManager] Saved player profiles with {} failure(s), total {}",
+                    failed, profiles.size());
+        } else {
+            Cssf.LOGGER.info("[CSSF - PlayerDataManager] Saved {} player profiles", profiles.size());
+        }
     }
 
     // 【作用】服务器启动时把 players/ 目录下全部档案一次性载入内存（支持离线查询）

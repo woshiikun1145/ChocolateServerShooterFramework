@@ -331,12 +331,13 @@ public class BombRoundManager {
         // 回合间歇：本回合已分胜负，倒计时结束后开下一回合或结算整场
         if (session.getRoundEndCounter() > 0) {
             session.setRoundEndCounter(session.getRoundEndCounter() - 1);
-            // 【修改】安放的 C4 未解决时间歇不结束（CS 规则：炸弹爆炸/被拆除前回合不重启）：
-            //         间歇归零时若炸弹仍在（含间隙内下包），保持间歇挂起并逐秒推进 C4 倒计时，
-            //         爆炸结算完成（bombPlanted 复位）后下一秒正常进入下一回合
-            if (session.getRoundEndCounter() <= 0 && session.isBombPlanted()) {
+            // 【修改】间歇挂起条件收紧为"引信已点燃、爆炸任务尚未执行"：唯一需要等待的场景是
+            //        1.5 秒引信窗口内爆炸伤害还没结算——此时推进会让 startRound 先清掉 C4 实体，
+            //        随后到达的爆炸任务仍按旧位置对已进入新回合冻结期的玩家结算伤害。
+            //        CT 全灭判 T 胜的未爆炸弹不再等待爆炸（用户规格：无人可拆即 T 胜）——
+            //        间歇结束直接进下一回合，遗留炸弹由 startRound 清理。
+            if (session.getRoundEndCounter() <= 0 && pendingDetonation.contains(session.getSessionId())) {
                 session.setRoundEndCounter(1);
-                tickBombCountdown(session, config);
                 return;
             }
             if (session.getRoundEndCounter() <= 0) {
@@ -458,10 +459,11 @@ public class BombRoundManager {
     public void endRound(MatchSession session, MapConfig config, int winnerTeam, String reason) {
         if (session.getPhase() == MatchSession.GamePhase.ENDED || session.getRoundEndCounter() > 0) return;
 
-        // 【修改】回合被他途结束（唯一路径：CT 全灭判 T 胜）时，已安放的 C4 保持在原地继续
-        //         倒计时并正常爆炸（CS 规则——回合结束不中断已安放的炸弹）：间歇由 tick 的
-        //         "安放未解决"挂起逻辑等待爆炸完成后才推进；间歇挂起期间爆炸只结算伤害/视觉
-        //         （回合胜负已由 CT 全灭判出，见起爆延迟任务内的 roundEndCounter 守卫），不重复 endRound
+        // 【修改】回合被他途结束（唯一路径：CT 全灭判 T 胜）时，已安放的 C4 不再等待爆炸
+        //         （用户规格：无人可拆即 T 胜）——间歇结束直接进下一回合，遗留炸弹由 startRound
+        //         清理；仅引信已点燃（pendingDetonation）时间歇才挂起，等 1.5 秒窗口内爆炸任务
+        //         结算完伤害再推进（防爆炸伤害误伤新回合冻结期玩家），期间爆炸只结算伤害/视觉
+        //        （回合胜负已由 CT 全灭判出，见起爆延迟任务内的 roundEndCounter 守卫），不重复 endRound
 
         // 回合胜负播报音效（占位，仅对局内单播）：
         // T 胜——全歼类立刻播放；C4 爆炸在爆炸音效响起 EXPLOSION_WIN_DELAY_MILLIS 后播放

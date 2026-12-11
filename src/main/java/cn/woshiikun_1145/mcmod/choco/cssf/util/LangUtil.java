@@ -29,6 +29,12 @@ public final class LangUtil {
     // 顺序/按位占位符匹配：%s（按参数顺序）与 %1$s（按参数序号，与原版翻译格式一致）
     private static final Pattern PLACEHOLDER = Pattern.compile("%([0-9]+\\$)?s");
 
+    // 运行环境标记（resolveTemplate 分流用）：客户端原版 Language 按玩家语言加载（原版优先）；
+    // 专用服务端只加载 en_us（zh 兜底表优先，防止中文玩家在 en_us 补全后看到英文）
+    private static final boolean IS_CLIENT =
+            net.fabricmc.loader.api.FabricLoader.getInstance().getEnvironmentType()
+                    == net.fabricmc.api.EnvType.CLIENT;
+
     // 自加载的 zh_cn.json 翻译表兜底（懒加载，类加载锁保证线程安全）：
     // 专用服务端没有原版语言表（Language 返回 UnnamedLanguage，get 恒为 null），
     // 此时从模组 jar 内自带资源解析翻译，保证服务端 String 管道消息仍能取到文本
@@ -75,14 +81,23 @@ public final class LangUtil {
     }
 
     /*
-    此方法用于解析翻译模板：原版语言表命中（hasTranslation=true，客户端按所选语言解析、
-    支持语言切换）才取值；未命中时回退到自加载的 zh_cn.json 兜底表（覆盖专用服务端场景——
-    服务端默认 Language 实例只加载 en_us，且 get(key) 缺失时返回键本身，绝不能直接取值）
+    此方法用于解析翻译模板（分运行环境定优先级）：
+    专用服务端：Language 默认实例只加载 en_us——en_us.json 补全后所有 cssf 键都会被"原版优先"
+    分支命中为英文，中文玩家将看到英文（本轮"回退至 en_us"的根因）；服务端 String 管道的语义
+    是服务器语言，故服务端以自加载 zh_cn 兜底表优先，未命中才回退原版表。
+    客户端：Language 按玩家所选语言加载（zh_cn/en_us 全量），原版优先以支持语言切换；
+    未命中回退 zh 兜底表，仍未命中返回键本身（与原版缺失键行为一致）。
     调用方：本类 trs 方法
     参数：key 翻译键
-    返回值：翻译模板字符串；两个来源均未命中时返回键本身（与原版缺失键行为一致）
+    返回值：翻译模板字符串
     */
     private static String resolveTemplate(String key) {
+        if (!IS_CLIENT) {
+            String serverBundled = Bundled.MAP.get(key);
+            if (serverBundled != null) {
+                return serverBundled;
+            }
+        }
         Language lang = Language.getInstance();
         if (lang.hasTranslation(key)) {
             return lang.get(key);
