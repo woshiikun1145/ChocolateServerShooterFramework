@@ -562,7 +562,7 @@
     "cssf.gui.settings.btn_issue": "报告问题",
     "cssf.gui.settings.btn_repo": "模组仓库",
     "cssf.gui.settings.btn_secret": "千万别点",
-    "cssf.gui.settings.hint_instant": "§8全部设置即时生效并保存到本地配置",
+    "cssf.gui.settings.hint_instant": "§8全部设置即时生效。",
     "cssf.gui.settings.hint_volume": "§8音量范围 0~400%；线程数 1~512（过高的下载线程可能会导致高CPU占用！)",
     "cssf.gui.settings.kv_blur": "背景模糊",
     "cssf.gui.settings.kv_ui_mode": "界面模式",
