@@ -74,6 +74,10 @@ public class CssfClient implements ClientModInitializer {
         //        自动把 MatchMenuScreen 写入其 screenWhitelist（未装 IMBlocker 时静默跳过）
         cn.woshiikun_1145.mcmod.choco.cssf.client.util.ImBlockerCompat.ensureWhitelisted();
 
+        // 【作用】机器码预采集（OSHI 硬件指纹，后台线程）：JOIN 上报与封禁校验的数据源，
+        //        提前采集避免首次连接时机器码尚未就绪（就绪后经补发回调上报真实值）
+        cn.woshiikun_1145.mcmod.choco.cssf.client.util.MachineCodeUtil.prefetch();
+
         // 现代 GUI 自定义 shader（毛玻璃 ui_blur / 圆角矩形 ui_rounded）注册：
         // 资源在 assets/cssf/shaders/core/，首次使用时由 ShaderProgramManager 懒加载
         cn.woshiikun_1145.mcmod.choco.cssf.client.ui.CssfUi.register();

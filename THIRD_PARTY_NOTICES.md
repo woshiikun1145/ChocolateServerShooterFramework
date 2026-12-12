@@ -118,3 +118,59 @@ version 2 or later，本项目按 LGPL 2.1 条款分发（LGPL 2.1 为该许可�
 
 > 替换后的库仍需满足 LGPL 条款；若修改了 JLayer 源码，必须公开修改后的源码。
 > 详细说明见 `DEVELOPER.md` §11。
+
+---
+
+## OSHI 6.8.0
+
+| 项目 | 内容 |
+| --- | --- |
+| 组件 | oshi-core（Operating System and Hardware Information，跨平台硬件信息库） |
+| 版本 | 6.8.0 |
+| 上游项目 | <https://github.com/oshi/oshi> ｜ Maven 坐标 `com.github.oshi:oshi-core:6.8.0` |
+| 模组内位置 | 独立嵌套 JAR：`META-INF/jars/oshi-core-6.8.0.jar`（jar-in-jar，不合并进模组 class） |
+| 用途 | 客户端采集机器码硬件指纹（主板序列号 + CPU ID + 主机名 → SHA-256），见 `client/util/MachineCodeUtil` |
+| 是否修改 | **未修改原始源码/二进制** |
+| 许可证 | MIT License |
+
+### 原始版权声明（完整保留）
+
+```text
+MIT License
+
+Copyright (c) 2010-2023 The OSHI Project Contributors: https://github.com/oshi/oshi/graphs/contributors
+```
+
+许可证全文：<https://github.com/oshi/oshi/blob/master/LICENSE>。
+
+---
+
+## JNA（Java Native Access）5.17.0
+
+| 项目 | 内容 |
+| --- | --- |
+| 组件 | JNA（`jna` 与 `jna-platform`，OSHI 的底层系统接口调用依赖） |
+| 版本 | 5.17.0（oshi-core 6.8.0 的依赖管理版本） |
+| 上游项目 | <https://github.com/java-native-access/jna> ｜ Maven 坐标 `net.java.dev.jna:jna:5.17.0`、`net.java.dev.jna:jna-platform:5.17.0` |
+| 模组内位置 | 独立嵌套 JAR：`META-INF/jars/jna-5.17.0.jar`、`META-INF/jars/jna-platform-5.17.0.jar`（jar-in-jar，不合并进模组 class） |
+| 用途 | 同上（OSHI 经 JNA 调用底层系统接口读取硬件信息） |
+| 是否修改 | **未修改原始源码/二进制** |
+| 许可证 | **Apache License 2.0 或 LGPL 2.1-or-later（双许可，可任选其一适用）** |
+
+### 原始许可证声明（完整保留）
+
+```text
+SPDX-License-Identifier: Apache-2.0 OR LGPL-2.1-or-later
+
+Java Native Access (JNA) is licensed under the LGPL, version 2.1
+or later, or (from version 4.0 onward) the Apache License,
+version 2.0.
+
+You can freely decide which of these licenses to apply to JNA's own code.
+Bundled third-party code retains its own license, please also see NOTICE file.
+```
+
+许可证全文：<https://github.com/java-native-access/jna/blob/master/LICENSE>（LGPL 2.1 全文同时见仓库 `libs/LGPL-2.1.txt`）。
+
+> 说明：OSHI 的传递依赖 `slf4j-api`、`jlibrehardwaremonitor` 未随模组打包——前者由 Minecraft 本体提供，
+> 后者为 OSHI 的 optional 依赖（本模组的采集路径不需要）。

@@ -28,6 +28,7 @@ import cn.woshiikun_1145.mcmod.choco.cssf.network.payload.ClanPayloads.*;
 import cn.woshiikun_1145.mcmod.choco.cssf.network.payload.DebugPayloads.*;
 import cn.woshiikun_1145.mcmod.choco.cssf.client.music.MvpMusicIndex;
 import cn.woshiikun_1145.mcmod.choco.cssf.client.util.FaceImageCache.FaceCache;
+import cn.woshiikun_1145.mcmod.choco.cssf.client.util.MachineCodeUtil;
 import cn.woshiikun_1145.mcmod.choco.cssf.client.util.ToastManager;
 import cn.woshiikun_1145.mcmod.choco.cssf.util.BlockPosAdapter;
 import cn.woshiikun_1145.mcmod.choco.cssf.util.LangUtil;
@@ -106,6 +107,16 @@ public class ClientNetworkHandler {
     public static void register() {
         if (registered) return;
         registered = true;
+
+        // ========== 机器码采集完成补发 ==========
+        // 【作用】JOIN 上报时若采集尚未完成（客户端刚启动连服），此前已上报空串；
+        //        采集完成后若仍连接服务器则补发真实机器码（服务端覆盖登记并补做封禁校验）
+        MachineCodeUtil.setCompletionCallback(() -> MinecraftClient.getInstance().execute(() -> {
+            String code = MachineCodeUtil.get();
+            if (code == null || code.isEmpty()) return;
+            if (MinecraftClient.getInstance().getNetworkHandler() == null) return;
+            ClientPlayNetworking.send(new MachineCodeC2SPayload(code));
+        }));
 
         // ========== HUD 数据接收 ==========
         ClientPlayNetworking.registerGlobalReceiver(HudDataPayload.ID, (payload, context) -> ClientModGuardian.exec(context, "S2C HudData", () -> HudOverlay.updateData(
@@ -298,6 +309,12 @@ public class ClientNetworkHandler {
             List<String> knownBadges = BadgeCache.diskBadgeIds();
             if (!knownBadges.isEmpty()) {
                 ClientPlayNetworking.send(new BadgeKnownPayload(String.join(",", knownBadges)));
+            }
+            // 机器码上报：采集失败发空串（服务端立即公屏警告并登记为无机器码玩家）；
+            // 尚未采集完成（客户端刚启动连服）则暂不上报，避免误报——采集完成后的补发回调上报真实值
+            String machineCode = MachineCodeUtil.get();
+            if (machineCode != null) {
+                ClientPlayNetworking.send(new MachineCodeC2SPayload(machineCode));
             }
         })));
 

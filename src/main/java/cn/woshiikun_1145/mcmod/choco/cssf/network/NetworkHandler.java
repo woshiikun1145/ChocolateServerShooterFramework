@@ -15,6 +15,7 @@ import cn.woshiikun_1145.mcmod.choco.cssf.match.VoteManager;
 import cn.woshiikun_1145.mcmod.choco.cssf.service.ClanManager;
 import cn.woshiikun_1145.mcmod.choco.cssf.service.EconomyManager;
 import cn.woshiikun_1145.mcmod.choco.cssf.service.InventoryManager;
+import cn.woshiikun_1145.mcmod.choco.cssf.service.MachineCodeManager;
 import cn.woshiikun_1145.mcmod.choco.cssf.service.PlayerDataManager;
 import cn.woshiikun_1145.mcmod.choco.cssf.mixin.ClientConnectionAccessor;
 import cn.woshiikun_1145.mcmod.choco.cssf.mixin.ServerCommonNetworkHandlerAccessor;
@@ -159,6 +160,8 @@ public class NetworkHandler {
         PayloadTypeRegistry.playC2S().register(GrenadeThrownPayload.ID, GrenadeThrownPayload.CODEC);
         // 【作用】对局玩家主手物品上报 C2S（观察者 HUD 武器列数据源）：对局内客户端每秒上报
         PayloadTypeRegistry.playC2S().register(HeldItemPayload.ID, HeldItemPayload.CODEC);
+        // 【作用】机器码上报 C2S（硬件指纹封禁数据源）：客户端 JOIN 发送、采集完成补发
+        PayloadTypeRegistry.playC2S().register(MachineCodeC2SPayload.ID, MachineCodeC2SPayload.CODEC);
 
         // 【作用】手雷投掷接收器：校验手持物品类型与冷却后生成对应手雷实体并扣减数量（原版反作弊：不扣不减）
         ServerPlayNetworking.registerGlobalReceiver(GrenadeThrownPayload.ID, (payload, context) -> {
@@ -230,6 +233,15 @@ public class NetworkHandler {
                             payload.clientVersion(), getModVersion());
                 }
             }));
+        });
+
+        // 【作用】机器码上报接收器：缓存玩家硬件指纹并做封禁校验（命中封禁名单即断开连接），
+        //        空串（未装模组/采集失败/未就绪）仅登记为无机器码玩家，不影响正常游戏
+        ServerPlayNetworking.registerGlobalReceiver(MachineCodeC2SPayload.ID, (payload, context) -> {
+            ServerPlayerEntity player = context.player();
+            if (player == null) return;
+            context.server().execute(() -> ModGuardian.run("处理机器码上报(C2S)", () ->
+                    MachineCodeManager.getInstance().registerCode(player, payload.machineCode())));
         });
 
         // ===== 战队操作 / 队列状态请求 / 徽标缺失请求 =====

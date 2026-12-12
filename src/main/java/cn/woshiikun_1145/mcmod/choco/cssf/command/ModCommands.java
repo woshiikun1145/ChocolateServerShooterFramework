@@ -20,6 +20,7 @@ import cn.woshiikun_1145.mcmod.choco.cssf.network.payload.ConfigPayloads.OpenCon
 import cn.woshiikun_1145.mcmod.choco.cssf.service.ClanManager;
 import cn.woshiikun_1145.mcmod.choco.cssf.service.InventoryManager;
 import cn.woshiikun_1145.mcmod.choco.cssf.service.InventoryManager.InventorySnapshot;
+import cn.woshiikun_1145.mcmod.choco.cssf.service.MachineCodeManager;
 import cn.woshiikun_1145.mcmod.choco.cssf.service.PlayerDataManager;
 import cn.woshiikun_1145.mcmod.choco.cssf.sound.MatchSoundPlayer;
 import cn.woshiikun_1145.mcmod.choco.cssf.sound.MatchSoundPlayer.MatchSoundTimings;
@@ -78,6 +79,7 @@ import java.util.regex.Pattern;
  * /cssf vote     kick &lt;玩家&gt; / kickyes / kickno
  * /cssf config / reload                                             （OP≥2）
  * /cssf data     get player|clan|map|global / edit player|clan|map|global / create player|clan / cover player|clan / restore bags / delete player|clan|map   （OP≥2，支持离线玩家）
+ * /cssf ban      machinecode add &lt;玩家&gt; / add id &lt;机器码&gt; / remove &lt;机器码&gt; / list / get &lt;玩家&gt;   （OP≥2 机器码封禁）
  * /cssf debug    hud_test match_info_hud &lt;t|f&gt; / bandwidth start|stop|get|view / exception_protect_test [confirm] / allow_c4 to_be_planted_freely &lt;t|f&gt; / item_parse_test &lt;物品串&gt; / audio_test &lt;c4_defuse|c4_explosion|t_win|ct_win&gt; / read_errs（保护模式可用）/ get_logs &lt;fatalerr|latest|all&gt;（保护模式可用）/ restart_cssf（仅保护模式可用）  （OP≥2 调试；纯客户端演示分支在独立根命令 /cssfc debug，见 ClientDebugCommands）
  * </pre>
  * 每个节点按 registerXxx 方法拆分注册，执行逻辑为独立静态方法，便于增删子命令。
@@ -152,10 +154,158 @@ public class ModCommands {
         registerVote(cssf);
         registerConfigAndReload(cssf);
         registerData(cssf);
+        registerBan(cssf);
         registerDebug(cssf);
 
         dispatcher.register(cssf);
         Cssf.LOGGER.info("[CSSF - Commands] Registered commands under /cssf");
+    }
+
+    // ==================== /cssf ban（OP≥2 机器码封禁） ====================
+
+    /**
+     * 【作用】注册 /cssf ban 机器码封禁子命令树：machinecode add &lt;玩家&gt;（按在线玩家封禁其上报
+     *         机器码）、add id &lt;机器码&gt;（直接按机器码封禁）、remove &lt;机器码&gt;（完整值或唯一前缀）、
+     *         list（封禁名单）、get &lt;玩家&gt;（查询在线玩家机器码）。
+     * 【被谁使用】register（命令注册阶段调用）。仅服务端。
+     */
+    private static void registerBan(LiteralArgumentBuilder<ServerCommandSource> cssf) {
+        var ban = CommandManager.literal("ban")
+                .requires(source -> source.hasPermissionLevel(2))
+                .executes(usage(LangUtil.trs("cssf.cmd.usage.ban_machinecode")));
+
+        var machinecode = CommandManager.literal("machinecode")
+                .executes(usage(LangUtil.trs("cssf.cmd.usage.ban_machinecode")));
+        machinecode.then(CommandManager.literal("add")
+                .then(CommandManager.argument("player", EntityArgumentType.player())
+                        .executes(guard("ban.machinecode.add_player", ModCommands::banMachineCodeAddPlayer)))
+                .then(CommandManager.literal("id")
+                        .then(CommandManager.argument("code", StringArgumentType.word())
+                                .executes(guard("ban.machinecode.add_id", ModCommands::banMachineCodeAddId)))));
+        machinecode.then(CommandManager.literal("remove")
+                .then(CommandManager.argument("code", StringArgumentType.word())
+                        .executes(guard("ban.machinecode.remove", ModCommands::banMachineCodeRemove))));
+        machinecode.then(CommandManager.literal("list")
+                .executes(guard("ban.machinecode.list", ModCommands::banMachineCodeList)));
+        machinecode.then(CommandManager.literal("get")
+                .then(CommandManager.argument("player", EntityArgumentType.player())
+                        .executes(guard("ban.machinecode.get", ModCommands::banMachineCodeGet))));
+
+        ban.then(machinecode);
+        cssf.then(ban);
+    }
+
+    /*
+    此方法用于按在线玩家封禁其上报的机器码（封禁后同机器换账号也无法进服）
+    调用方：registerBan 的 machinecode add <玩家> 分支
+    参数：ctx 命令上下文（player 目标在线玩家）
+    返回值：1 成功 / 0 失败
+    */
+    private static int banMachineCodeAddPlayer(CommandContext<ServerCommandSource> ctx) throws CommandSyntaxException {
+        ServerPlayerEntity target = EntityArgumentType.getPlayer(ctx, "player");
+        MachineCodeManager manager = MachineCodeManager.getInstance();
+        String code = manager.getCode(target.getUuid());
+        if (code.isEmpty()) {
+            ctx.getSource().sendError(Text.literal(
+                    LangUtil.trs("cssf.cmd.ban.machinecode.no_code", target.getName().getString())));
+            return 0;
+        }
+        if (!manager.banCode(code, target.getName().getString())) {
+            ctx.getSource().sendError(Text.literal(LangUtil.trs("cssf.cmd.ban.machinecode.already_banned")));
+            return 0;
+        }
+        ctx.getSource().sendMessage(Text.literal(
+                LangUtil.trs("cssf.cmd.ban.machinecode.add_done", code, target.getName().getString())));
+        return 1;
+    }
+
+    /*
+    此方法用于直接按机器码封禁（适用于封禁名单中已有记录、但目标玩家当前不在线的情形）
+    调用方：registerBan 的 machinecode add id <机器码> 分支
+    参数：ctx 命令上下文（code 64 位十六进制机器码）
+    返回值：1 成功 / 0 失败
+    */
+    private static int banMachineCodeAddId(CommandContext<ServerCommandSource> ctx) {
+        String code = StringArgumentType.getString(ctx, "code").toLowerCase();
+        MachineCodeManager manager = MachineCodeManager.getInstance();
+        if (!manager.isValidCode(code)) {
+            ctx.getSource().sendError(Text.literal(LangUtil.trs("cssf.cmd.ban.machinecode.invalid_code")));
+            return 0;
+        }
+        if (!manager.banCode(code, "?")) {
+            ctx.getSource().sendError(Text.literal(LangUtil.trs("cssf.cmd.ban.machinecode.already_banned")));
+            return 0;
+        }
+        ctx.getSource().sendMessage(Text.literal(LangUtil.trs("cssf.cmd.ban.machinecode.add_id_done", code)));
+        return 1;
+    }
+
+    /*
+    此方法用于解封机器码（输入完整机器码或唯一前缀；前缀命中多条时拒绝并要求完整输入）
+    调用方：registerBan 的 machinecode remove <机器码> 分支
+    参数：ctx 命令上下文（code 机器码完整值或前缀）
+    返回值：1 成功 / 0 失败
+    */
+    private static int banMachineCodeRemove(CommandContext<ServerCommandSource> ctx) {
+        String input = StringArgumentType.getString(ctx, "code");
+        MachineCodeManager manager = MachineCodeManager.getInstance();
+        List<MachineCodeManager.BannedMachineCode> hits = manager.findBanned(input);
+        if (hits.isEmpty()) {
+            ctx.getSource().sendError(Text.literal(LangUtil.trs("cssf.cmd.ban.machinecode.remove_not_found")));
+            return 0;
+        }
+        if (hits.size() > 1) {
+            ctx.getSource().sendError(Text.literal(LangUtil.trs("cssf.cmd.ban.machinecode.remove_ambiguous")));
+            return 0;
+        }
+        manager.removeBanned(hits.get(0).code);
+        ctx.getSource().sendMessage(Text.literal(
+                LangUtil.trs("cssf.cmd.ban.machinecode.remove_done", hits.get(0).code)));
+        return 1;
+    }
+
+    /*
+    此方法用于展示机器码封禁名单（逐条：序号 / 完整机器码 / 封禁时留档的玩家名 / 封禁时间）
+    调用方：registerBan 的 machinecode list 分支
+    参数：ctx 命令上下文
+    返回值：1 成功
+    */
+    private static int banMachineCodeList(CommandContext<ServerCommandSource> ctx) {
+        List<MachineCodeManager.BannedMachineCode> codes = MachineCodeManager.getInstance().getBannedCodes();
+        if (codes.isEmpty()) {
+            ctx.getSource().sendMessage(Text.literal(LangUtil.trs("cssf.cmd.ban.machinecode.list_empty")));
+            return 1;
+        }
+        ctx.getSource().sendMessage(Text.literal(
+                LangUtil.trs("cssf.cmd.ban.machinecode.list_header", String.valueOf(codes.size()))));
+        int index = 1;
+        for (MachineCodeManager.BannedMachineCode entry : codes) {
+            String time = CREATED_AT_FORMAT.format(Instant.ofEpochMilli(entry.time));
+            ctx.getSource().sendMessage(Text.literal(LangUtil.trs("cssf.cmd.ban.machinecode.list_item",
+                    String.valueOf(index++), entry.code,
+                    entry.player == null || entry.player.isEmpty() ? "?" : entry.player, time)));
+        }
+        return 1;
+    }
+
+    /*
+    此方法用于查询在线玩家上报的机器码（供管理员复制后执行 add id 封禁离线目标）
+    调用方：registerBan 的 machinecode get <玩家> 分支
+    参数：ctx 命令上下文（player 目标在线玩家）
+    返回值：1 成功 / 0 失败
+    */
+    private static int banMachineCodeGet(CommandContext<ServerCommandSource> ctx) throws CommandSyntaxException {
+        ServerPlayerEntity target = EntityArgumentType.getPlayer(ctx, "player");
+        MachineCodeManager manager = MachineCodeManager.getInstance();
+        String code = manager.getCode(target.getUuid());
+        if (code.isEmpty()) {
+            ctx.getSource().sendError(Text.literal(
+                    LangUtil.trs("cssf.cmd.ban.machinecode.no_code", target.getName().getString())));
+            return 0;
+        }
+        ctx.getSource().sendMessage(Text.literal(
+                LangUtil.trs("cssf.cmd.ban.machinecode.get_result", target.getName().getString(), code)));
+        return 1;
     }
 
     // ==================== /cssf debug（OP≥2 调试） ====================

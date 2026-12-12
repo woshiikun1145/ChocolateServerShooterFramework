@@ -4,6 +4,7 @@ import cn.woshiikun_1145.mcmod.choco.cssf.Cssf;
 import cn.woshiikun_1145.mcmod.choco.cssf.bomb.BombRoundManager;
 import cn.woshiikun_1145.mcmod.choco.cssf.service.EconomyManager;
 import cn.woshiikun_1145.mcmod.choco.cssf.service.InventoryManager;
+import cn.woshiikun_1145.mcmod.choco.cssf.service.MachineCodeManager;
 import cn.woshiikun_1145.mcmod.choco.cssf.match.MatchManager;
 import cn.woshiikun_1145.mcmod.choco.cssf.core.ModGuardian;
 import cn.woshiikun_1145.mcmod.choco.cssf.match.MatchManager.OriginManager;
@@ -148,6 +149,9 @@ public class EventListener {
                     UUID uuid = player.getUuid();
 
                     Cssf.LOGGER.debug("[CSSF - EventListener] Player disconnected: {}", player.getName());
+
+                    // 【作用】断线清理机器码缓存（重连后客户端重新上报；观察者与对局玩家均需清理）
+                    MachineCodeManager.getInstance().onDisconnect(uuid);
 
                     // 【作用】观察者断线：移出会话观察者集合并登记待恢复状态（重连补恢复），
                     //        不影响对局人数结算（观察者本就不在对局名单内）

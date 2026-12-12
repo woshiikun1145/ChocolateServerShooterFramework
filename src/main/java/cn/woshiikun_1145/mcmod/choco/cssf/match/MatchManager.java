@@ -17,6 +17,7 @@ import cn.woshiikun_1145.mcmod.choco.cssf.network.payload.MatchPayloads.VoteHudP
 import cn.woshiikun_1145.mcmod.choco.cssf.service.ClanManager;
 import cn.woshiikun_1145.mcmod.choco.cssf.service.EconomyManager;
 import cn.woshiikun_1145.mcmod.choco.cssf.service.InventoryManager;
+import cn.woshiikun_1145.mcmod.choco.cssf.service.MachineCodeManager;
 import cn.woshiikun_1145.mcmod.choco.cssf.service.MvpMusicManager;
 import cn.woshiikun_1145.mcmod.choco.cssf.service.PlayerDataManager;
 import cn.woshiikun_1145.mcmod.choco.cssf.util.LangUtil;
@@ -27,6 +28,7 @@ import net.minecraft.registry.RegistryKeys;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
+import net.minecraft.text.Text;
 import net.minecraft.util.Identifier;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
@@ -305,6 +307,10 @@ public class MatchManager implements MatchApi {
         broadcastMatchStatus(session, MatchStatusPayload.StatusType.MATCH_STARTING,
                 LangUtil.trs("cssf.msg.match.starting_countdown", config.getDisplayName(), prepareTime));
 
+        // 【作用】无机器码进局警告（用户规格：机器码获取失败的玩家仍可正常游戏，
+        //        但进入对局时向对局全员公屏警告）
+        warnNoMachineCode(session);
+
         // 【作用】本局名牌显示：匹配成功流程已预决定结果时直接生效（跳过开局后投票）；
         //        未预决定（null，如快速匹配开局路径）保持原开局后 30 秒 F7/F8 投票流程
         if (nameTagsShow != null) {
@@ -427,6 +433,8 @@ public class MatchManager implements MatchApi {
             }
         }
         setupPlayer(session, player);
+        // 【作用】补位玩家进局时的无机器码公屏警告（与开局警告同口径）
+        warnNoMachineCode(session);
     }
 
     /**
@@ -475,6 +483,29 @@ public class MatchManager implements MatchApi {
             }
         }
         Cssf.LOGGER.debug("[CSSF - MatchManager] Prepared match {}", session.getSessionId());
+    }
+
+    /**
+     * 【作用】无机器码进局警告（用户规格）：会话内存在未上报机器码的玩家（未装本模组、
+     *         客户端采集失败或上报时未就绪）时，向公屏（全体在线玩家聊天栏）广播一次警告，
+     *         多人合并为一条消息避免刷屏。开局与补位进局共用。
+     * 【被谁使用】startMatch（开局预告广播后）、registerAndSetupPlayer（补位进局）。仅服务端。
+     */
+    public void warnNoMachineCode(MatchSession session) {
+        MachineCodeManager codes = MachineCodeManager.getInstance();
+        List<String> names = new ArrayList<>();
+        for (UUID uuid : session.getAllPlayers()) {
+            if (!codes.getCode(uuid).isEmpty()) continue;
+            names.add(session.getPlayerNameOrDefault(uuid));
+        }
+        if (names.isEmpty()) return;
+        // 公屏广播（全体在线玩家）：被警告玩家可能未装模组，仅对局内广播无法触达其本人以外
+        String message = LangUtil.trs("cssf.msg.ban.no_machine_code_warn", String.join("§7、§f", names));
+        MinecraftServer server = Cssf.getServer();
+        if (server == null) return;
+        for (ServerPlayerEntity p : server.getPlayerManager().getPlayerList()) {
+            p.sendMessage(Text.literal(message), false);
+        }
     }
 
     // 按 UUID 查找在线玩家实体（服务端内部工具方法）
