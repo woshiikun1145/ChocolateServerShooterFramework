@@ -46,18 +46,7 @@ public final class ItemStrings {
 
         // ---- 旧格式①：完整 SNBT（{ 开头）----
         if (s.startsWith("{")) {
-            if (lookup == null) return ItemStack.EMPTY;
-            try {
-                NbtElement parsed = NbtHelper.fromNbtProviderString(s);
-                if (!(parsed instanceof NbtCompound compound)) return ItemStack.EMPTY;
-                // 1.20 及更早的 tag NBT 先转 components 再解析（迁移失败回退原样）
-                if (compound.contains("tag") && !compound.contains("components")) {
-                    return ItemStack.fromNbt(lookup, migrateLegacyToComponents(compound)).orElse(ItemStack.EMPTY);
-                }
-                return ItemStack.fromNbt(lookup, compound).orElse(ItemStack.EMPTY);
-            } catch (Exception e) {
-                return ItemStack.EMPTY;
-            }
+            return fromNbtString(s, lookup);
         }
 
         // ---- /give 格式：id[components] [count]；兼容旧 "id{components}" 写法 ----
@@ -122,22 +111,8 @@ public final class ItemStrings {
             plain.setCount(Math.min(count, plain.getMaxCount()));
             return plain;
         }
-        NbtCompound components = new NbtCompound();
-        for (String pair : splitTopLevel(compsPart, ',')) {
-            if (pair.isBlank()) return ItemStack.EMPTY;
-            int eq = indexOfTopLevel(pair, '=');
-            if (eq <= 0) return ItemStack.EMPTY;
-            String key = unquote(pair.substring(0, eq).trim());
-            String value = pair.substring(eq + 1).trim();
-            if (key.isEmpty() || value.isEmpty()) return ItemStack.EMPTY;
-            try {
-                NbtElement parsed = parseSnbtElement(value);
-                if (parsed == null) return ItemStack.EMPTY;
-                components.put(key, parsed);
-            } catch (Exception e) {
-                return ItemStack.EMPTY;
-            }
-        }
+        NbtCompound components = parseComponents(compsPart);
+        if (components == null) return ItemStack.EMPTY;
 
         NbtCompound root = new NbtCompound();
         root.putString("id", Registries.ITEM.getId(item).toString());
@@ -152,6 +127,30 @@ public final class ItemStrings {
             result.setCount(Math.min(count, result.getMaxCount()));
         }
         return result;
+    }
+
+    /**
+     * 【作用】完整物品 NBT 串（标准 SNBT 复合文本，如 {id:"minecraft:diamond_sword",count:1,components:{...}}）
+     *         → ItemStack：1.20 及更早的 tag 写法自动迁移为 components；解析失败返回空栈。
+     *         与 toStack 的 /give 文本解析区分：本方法只接受完整物品 NBT，不处理 "物品ID[组件]" 写法。
+     * 【被谁使用】ItemStrings#toStack（"{" 开头的整串格式分支）、InventoryManager.ItemStackAdapter#deserialize（背包快照读盘）。
+     * 参数：raw 完整物品 NBT 字符串；lookup 注册表（null 时无法解码组件，返回空栈）
+     * 返回值：解析出的 ItemStack；任何非法输入/解码失败返回 ItemStack.EMPTY
+     */
+    public static ItemStack fromNbtString(String raw, @Nullable RegistryWrapper.WrapperLookup lookup) {
+        if (raw == null || raw.isBlank() || lookup == null) return ItemStack.EMPTY;
+        try {
+            NbtElement parsed = NbtHelper.fromNbtProviderString(raw.trim());
+            if (!(parsed instanceof NbtCompound nbt)) return ItemStack.EMPTY;
+            NbtCompound compound = nbt;
+            // 1.20 及更早的 tag NBT 先转 components 再解析
+            if (compound.contains("tag") && !compound.contains("components")) {
+                compound = migrateLegacyToComponents(compound);
+            }
+            return ItemStack.fromNbt(lookup, compound).orElse(ItemStack.EMPTY);
+        } catch (Exception e) {
+            return ItemStack.EMPTY;
+        }
     }
 
     /**
@@ -199,20 +198,7 @@ public final class ItemStrings {
         if (id == null || Registries.ITEM.get(id) == Items.AIR) return false;
 
         if (compsPart == null || compsPart.isEmpty()) return true;
-        for (String pair : splitTopLevel(compsPart, ',')) {
-            if (pair.isBlank()) return false;
-            int eq = indexOfTopLevel(pair, '=');
-            if (eq <= 0) return false;
-            String key = unquote(pair.substring(0, eq).trim());
-            String value = pair.substring(eq + 1).trim();
-            if (key.isEmpty() || value.isEmpty()) return false;
-            try {
-                if (parseSnbtElement(value) == null) return false;
-            } catch (Exception e) {
-                return false;
-            }
-        }
-        return true;
+        return parseComponents(compsPart) != null;
     }
 
     /**
@@ -251,6 +237,35 @@ public final class ItemStrings {
     }
 
     // ==================== 内部工具 ====================
+
+    /**
+     * 【作用】解析物品数据组件串（/give 格式方括号内的内容）为 components NBT：
+     *         按顶层逗号切分 key=value 对，键去引号，值按任意 SNBT 类型解析。
+     * 【被谁使用】ItemStrings#toStack（构造 ItemStack）、ItemStrings#isPlausible（结构预校验）。服务端/客户端共用。
+     * 参数：compsPart 组件串（不含外层 []/{}），如 minecraft:enchantments={levels:{"minecraft:sharpness":5}}
+     * 返回值：解析成功的组件复合；任一键值对非法（空对/缺等号/空键/空值/非法 SNBT）时返回 null
+     */
+    private static NbtCompound parseComponents(String compsPart) {
+        // 防御式空值检查：splitTopLevel 内部直接取 length()，传 null 会 NPE
+        if (compsPart == null || compsPart.isEmpty()) return null;
+        NbtCompound components = new NbtCompound();
+        for (String pair : splitTopLevel(compsPart, ',')) {
+            if (pair.isBlank()) return null;
+            int eq = indexOfTopLevel(pair, '=');
+            if (eq <= 0) return null;
+            String key = unquote(pair.substring(0, eq).trim());
+            String value = pair.substring(eq + 1).trim();
+            if (key.isEmpty() || value.isEmpty()) return null;
+            try {
+                NbtElement parsed = parseSnbtElement(value);
+                if (parsed == null) return null;
+                components.put(key, parsed);
+            } catch (Exception e) {
+                return null;
+            }
+        }
+        return components;
+    }
 
     /**
      * 【作用】解析任意 SNBT 值（组件 value 可能是字符串/列表/数字/复合等任意类型）：

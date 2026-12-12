@@ -297,9 +297,10 @@ public class MatchStartFlow {
                     yes, no, flow.onlineAtStart.size(), playersJson, buildVotesJson(flow.startVotes));
         }
         if (flow.phase == PHASE_TEAM) {
+            // 阶段②同样下发投票状况名单（T/CT/无偏好 三组），客户端把行标签换成队伍选项后实时展示
             return new MatchReadyPayload(MatchReadyPayload.STEP_TEAM,
                     flow.mapDisplay, QueueManager.modeDisplayName(flow.mode), remainingSeconds, 0, 0, 0,
-                    playersJson, "");
+                    playersJson, buildVotesJson(teamPrefsAsVotes(flow.teamPrefs)));
         }
         return new MatchReadyPayload(MatchReadyPayload.STEP_NAMETAGS,
                 flow.mapDisplay, QueueManager.modeDisplayName(flow.mode), remainingSeconds, 0, 0, 0,
@@ -323,8 +324,9 @@ public class MatchStartFlow {
 
     /**
      * 【作用】构建投票状况名单 JSON：{"yes":["p1"],"no":["p2"],"abstain":["p3"]}——
-     *         开局投票 yes/no=同意/反对、abstain=弃权；名牌投票 yes=显示、no=隐藏（客户端按步骤换行标签）。
-     * 【被谁使用】phasePayload（阶段①/③）。仅服务端。
+     *         开局投票 yes/no=同意/反对、abstain=弃权；名牌投票 yes=显示、no=隐藏；
+     *         队伍偏好经 teamPrefsAsVotes 映射后复用本方法（T/CT/无偏好）。
+     * 【被谁使用】phasePayload（阶段①②③）。仅服务端。
      * 参数：votes 投票记录（值 true/false/null=弃权）
      * 返回值：紧凑 JSON 对象字符串
      */
@@ -345,6 +347,24 @@ public class MatchStartFlow {
         o.add("no", no);
         o.add("abstain", abstain);
         return o.toString();
+    }
+
+    /**
+     * 【作用】把队伍偏好映射为投票分组语义，复用 buildVotesJson：
+     *         PREF_T → yes 组（客户端行标签显示为 T）、PREF_CT → no 组（CT）、
+     *         其余（PREF_NONE/空值）→ abstain 组（客户端行标签显示为无偏好）。
+     * 【被谁使用】phasePayload（阶段②队伍偏好名单）。仅服务端。
+     * 参数：prefs 玩家队伍偏好
+     * 返回值：与 buildVotesJson 同构的投票记录（null 值表示弃权组）
+     */
+    private static Map<UUID, Boolean> teamPrefsAsVotes(Map<UUID, String> prefs) {
+        Map<UUID, Boolean> votes = new HashMap<>();
+        for (Map.Entry<UUID, String> e : prefs.entrySet()) {
+            String pref = e.getValue();
+            votes.put(e.getKey(), PREF_T.equals(pref) ? Boolean.TRUE
+                    : PREF_CT.equals(pref) ? Boolean.FALSE : null);
+        }
+        return votes;
     }
 
     /** 计算流程当前步骤剩余秒数（向上保底 0）。 */
@@ -381,6 +401,7 @@ public class MatchStartFlow {
 
     /**
      * 【作用】阶段②回包：记录玩家偏爱队伍（target="T"/"CT"/"NONE"，非法值按无偏好）。
+     *         记录成功后向流程全体广播携带最新队伍偏好名单的更新（投票状况卡片实时展示）。
      * 【被谁使用】NetworkHandler MATCH_READY_TEAM 分支。仅服务端。
      */
     public void handleTeam(ServerPlayerEntity player, String target) {
@@ -400,11 +421,14 @@ public class MatchStartFlow {
             case PREF_CT -> LangUtil.trs("cssf.msg.flow.pref_ct");
             default -> LangUtil.trs("cssf.msg.flow.pref_none");
         }), false);
+        // 队伍偏好实时状况：向流程全体推送更新后的名单（与阶段①/③一致）
+        broadcast(flow, phasePayload(flow, remainingSecondsOf(flow)));
     }
 
     /**
      * 【作用】阶段③回包：名牌投票（target="SHOW"/"HIDE"/"ABSTAIN"；不回包 = 弃票）。
      *         ABSTAIN=显式弃权，计入已响应名额但不计入显示/隐藏票数。
+     *         记录成功后向流程全体广播携带最新投票状况名单的更新（卡片实时展示）。
      * 【被谁使用】NetworkHandler MATCH_READY_VOTE 分支。仅服务端。
      */
     public void handleVote(ServerPlayerEntity player, String target) {
@@ -422,6 +446,8 @@ public class MatchStartFlow {
         player.sendMessage(LangUtil.tr("cssf.msg.flow.nametags_recorded",
                 show == null ? LangUtil.trs("cssf.msg.flow.vote_abstain")
                         : show ? LangUtil.trs("cssf.msg.flow.nametags_show_opt") : LangUtil.trs("cssf.msg.flow.nametags_hide_opt")), false);
+        // 投票实时状况：向流程全体推送更新后的名单（与阶段①一致）
+        broadcast(flow, phasePayload(flow, remainingSecondsOf(flow)));
     }
 
     /** 玩家所在的进行中流程（不在任何流程返回 null）。 */

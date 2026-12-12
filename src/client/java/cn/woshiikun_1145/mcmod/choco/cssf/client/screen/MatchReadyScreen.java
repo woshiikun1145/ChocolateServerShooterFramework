@@ -83,14 +83,13 @@ public class MatchReadyScreen extends Screen {
 
     /**
      * 服务端阶段推进/投票更新时更新本界面状态（保持底层原有界面不变）。
-     * 同为开局投票阶段（投票更新广播）时保留已提交状态与倒计时，仅刷新投票状况名单
-     * （实时票数已由 votesJson 的分项名单完整表达，不再单独维护数字票数字段）。
+     * 同一阶段的投票更新广播（阶段①②③都会在玩家投票后推送）：保留已提交状态与倒计时，
+     * 仅刷新玩家名单与投票状况名单（实时票数已由 votesJson 的分项名单完整表达）。
      */
     public void updateTo(String step, String mapName, String modeName, int remainingSeconds,
                          int yesVotes, int noVotes, int totalVoters,
                          String playersJson, String votesJson) {
-        if (MatchReadyPayload.STEP_START_VOTE.equals(this.step)
-                && MatchReadyPayload.STEP_START_VOTE.equals(step)) {
+        if (step != null && step.equals(this.step)) {
             this.playerNames = parseNames(playersJson);
             parseVotes(votesJson);
             return;
@@ -214,9 +213,11 @@ public class MatchReadyScreen extends Screen {
 
         int accent = ModernUi.accent();
 
-        // 深灰圆角面板
+        // 深灰圆角面板（强制完全不透明：半透明底色会让下层界面/HUD 的文字透出淡淡字形，
+        // 表现为"底部文字穿透"；保留 PANEL_BG 的 RGB 以兼容深浅主题，alpha 固定 0xFF 再乘动画系数）
         CssfUi.drawRoundedRect(px, py, px + PANEL_W, py + PANEL_H, 12,
-                withAnimAlpha(ModernUi.PANEL_BG, anim), withAnimAlpha(ModernUi.PANEL_BORDER, anim), 1f);
+                withAnimAlpha(ModernUi.PANEL_BG | 0xFF000000, anim),
+                withAnimAlpha(ModernUi.PANEL_BORDER, anim), 1f);
 
         int ix = px + 16;
         int iw = PANEL_W - 32;
@@ -363,8 +364,8 @@ public class MatchReadyScreen extends Screen {
     }
 
     /**
-     * 【作用】投票状况卡片（主题色描边圆角）：标题居中 + 三行名单（是/否/弃权；名牌投票
-     *         显示/隐藏/弃权），每行行首标签 + 冒号 + 名单拼接，超宽截断。
+     * 【作用】投票状况卡片（主题色描边圆角）：标题居中 + 三行名单（开局投票=同意/反对/弃权；
+     *         队伍偏好=T/CT/无偏好；名牌投票=显示/隐藏/弃权），每行行首标签 + 冒号 + 名单拼接，超宽截断。
      * 【被谁使用】render。仅客户端。
      * 参数：context 绘制上下文；x/w 卡片左缘与宽；y 卡片顶；accent 主题色；anim 动画 alpha
      * 返回值：无
@@ -382,7 +383,9 @@ public class MatchReadyScreen extends Screen {
                 : LangUtil.trs("cssf.gui.ready.row_hide");
         drawVoteRow(context, x + 8, w - 16, y + 18, yesLabel, voteGroups.get("yes"), anim);
         drawVoteRow(context, x + 8, w - 16, y + 30, noLabel, voteGroups.get("no"), anim);
-        drawVoteRow(context, x + 8, w - 16, y + 42, LangUtil.trs("cssf.gui.ready.row_abstain"),
+        // 第三组行标签随步骤切换：队伍偏好阶段为"无偏好"（服务端把 NONE 归入 abstain 组）
+        drawVoteRow(context, x + 8, w - 16, y + 42,
+                LangUtil.trs(teamStep() ? "cssf.gui.ready.btn_none" : "cssf.gui.ready.row_abstain"),
                 voteGroups.get("abstain"), anim);
     }
 

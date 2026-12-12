@@ -562,7 +562,7 @@
     "cssf.gui.settings.btn_issue": "Report Issue",
     "cssf.gui.settings.btn_repo": "Mod Repository",
     "cssf.gui.settings.btn_secret": "DO NOT CLICK",
-    "cssf.gui.settings.hint_instant": "§8All settings take effect instantly and are saved to the local config",
+    "cssf.gui.settings.hint_instant": "§8All settings take effect instantly.",
     "cssf.gui.settings.hint_volume": "§8Volume range 0~400%; threads 1~512 (excessive download threads may cause high CPU usage!)",
     "cssf.gui.settings.kv_blur": "Background Blur",
     "cssf.gui.settings.kv_ui_mode": "UI Mode",

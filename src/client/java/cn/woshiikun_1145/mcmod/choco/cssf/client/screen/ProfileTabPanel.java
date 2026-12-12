@@ -354,10 +354,11 @@ public class ProfileTabPanel {
         // 面板右缘对齐按钮右缘：向左展开（防溢出屏幕右侧）
         int panelX = r[0] + r[2] - panelW;
         int panelTop = r[1] + r[3] + 2;
-        // ② 整块深色面板直接写入 framebuffer（alpha 0xFF，物理盖住下层；CS2 风格固定深色）
+        // ② 整块深色面板直接写入 framebuffer（alpha 0xFF 完全不透明，物理盖住下层文字；
+        //    半透明填充会让下层亮色排行文字透出淡淡字形，表现为"文字穿透"）
         cn.woshiikun_1145.mcmod.choco.cssf.client.ui.CssfUi.drawRoundedRect(
                 panelX, panelTop, panelX + panelW, panelTop + panelH, 3,
-                0xF0141414, 0x55FFFFFF, 0.75f);
+                0xFF141414, 0x55FFFFFF, 0.75f);
         // ③ 逐行选项文字直接写入 framebuffer（落屏在面板之后，物理浮于其上）
         for (int i = 0; i < modes.length; i++) {
             int oy = panelTop + 2 + i * DROPDOWN_H;
@@ -365,7 +366,10 @@ public class ProfileTabPanel {
                     && mouseY >= oy && mouseY < oy + DROPDOWN_H;
             boolean selected = modes[i] == sortMode;
             if (optHover) {
-                context.fill(panelX + 1, oy, panelX + panelW - 1, oy + DROPDOWN_H, 0x30FFFFFF);
+                // 悬停底条同样走立即绘制：批处理 fill 会被推迟到后续提交点，
+                // 反而画在已经落屏的选项文字之上
+                cn.woshiikun_1145.mcmod.choco.cssf.client.ui.CssfUi.fillImmediate(
+                        panelX + 1, oy, panelX + panelW - 1, oy + DROPDOWN_H, 0xFF2E2E2E);
             }
             cn.woshiikun_1145.mcmod.choco.cssf.client.ui.CssfUi.drawTextImmediate(tr,
                     modes[i].label(), panelX + 8, oy + 4,

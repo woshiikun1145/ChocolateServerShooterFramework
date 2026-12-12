@@ -516,11 +516,12 @@ public class HudOverlay implements HudRenderCallback {
         context.fill(x, y, x + cardW, y + CARD_H, applyFade(0x88000000));
         context.drawBorder(x, y, cardW, CARD_H, applyFade(self ? SELF_FRAME : 0x44000000));
 
-        // ---- 名字条：[战队名]玩家名（无战队直接玩家名），阵亡置灰 ----
-        String clanName = e.clanName() == null || e.clanName().isEmpty() ? e.clanAbbr() : e.clanName();
+        // ---- 名字条：[战队缩写]玩家名（缩写缺失才回退全名；无战队直接玩家名），阵亡置灰 ----
+        // 卡片宽仅 120px，用全名会挤压玩家名，统一优先展示缩写
+        String clanTag = e.clanAbbr() == null || e.clanAbbr().isEmpty() ? e.clanName() : e.clanAbbr();
         String cCode = alive ? "§7" : "§8";
         String nCode = alive ? "§f" : "§8";
-        drawNameStrip(context, tr, clanName == null ? "" : clanName, cCode, nCode, e.name(), x + 2, y + 1, cardW - 4);
+        drawNameStrip(context, tr, clanTag == null ? "" : clanTag, cCode, nCode, e.name(), x + 2, y + 1, cardW - 4);
 
         // ---- 头像：深色底 + 绑定头像（QQ/B站，未设置显示深色占位） ----
         context.fill(avX, avY, avX + AV, avY + AV, applyFade(0xFF161616));

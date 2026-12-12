@@ -394,13 +394,16 @@ public class QueueManager implements QueueApi {
         int minRed = config.getMinRedPlayers();
         int minBlue = config.getMinBluePlayers();
 
-        // 只取满足开局所需的两队最低人数之和（按队列顺序、跳过离线玩家，与旧逻辑一致）；
-        // 多余玩家在开局成功后由 dissolveQueuesForMap 解散并提示
-        int take = config.getTotalMinPlayers();
+        // 取走全部在线的待开局玩家：流程名单（含快速匹配并入者）∪ 流程发起后新入队的玩家，
+        // 仍持有队列条目（playerQueueMap）者才带入——中途退队者不再被拖入对局。
+        // 分队按两队上限分配，超出容量的玩家留在队列中，开局成功后由 dissolveQueuesForMap 解散并提示
+        Set<UUID> pool = new LinkedHashSet<>(queued);
+        List<UUID> liveQueue = queues.get(queueKey(mapId, mode));
+        if (liveQueue != null) pool.addAll(liveQueue);
         List<UUID> taken = new ArrayList<>();
-        for (UUID uuid : queued) {
-            if (taken.size() >= take) break;
-            if (world.getServer().getPlayerManager().getPlayer(uuid) != null) {
+        for (UUID uuid : pool) {
+            if (playerQueueMap.containsKey(uuid)
+                    && world.getServer().getPlayerManager().getPlayer(uuid) != null) {
                 taken.add(uuid);
             }
         }

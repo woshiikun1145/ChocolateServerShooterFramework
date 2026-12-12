@@ -161,8 +161,9 @@ final class ObserverHudOverlay {
         for (HudOverlay.RosterEntry e : roster) {
             Integer prev = lastHp.put(e.uuid(), e.hp());
             if (e.hp() <= 0) {
-                // 首次观测到 0（上一帧 >0 或无记录）时记为死亡瞬间
-                if (prev != null && prev > 0) {
+                // 首次观测到非正 HP（上一帧 >0 或无记录——覆盖中途进入观战看到的已死玩家）时
+                // 记为死亡瞬间，否则该玩家永远以存活态卡片显示血量 0
+                if (prev == null || prev > 0) {
                     deathAt.put(e.uuid(), now);
                 }
             } else {

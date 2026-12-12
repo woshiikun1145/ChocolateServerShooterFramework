@@ -11,9 +11,7 @@ import com.google.gson.*;
 import com.google.gson.reflect.TypeToken;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.item.ItemStack;
-import net.minecraft.nbt.NbtCompound;
 import net.minecraft.nbt.NbtElement;
-import net.minecraft.nbt.NbtHelper;
 import net.minecraft.registry.RegistryWrapper;
 import net.minecraft.server.network.ServerPlayerEntity;
 
@@ -469,7 +467,7 @@ public class InventoryManager {
         @Override
         public ItemStack deserialize(JsonElement json, Type typeOfT, JsonDeserializationContext context)
                 throws JsonParseException {
-            if (json.isJsonNull()) {
+            if (json == null || json.isJsonNull()) {
                 return ItemStack.EMPTY;
             }
             RegistryWrapper.WrapperLookup lookup = getRegistryLookup();
@@ -478,11 +476,14 @@ public class InventoryManager {
             }
             try {
                 String nbtString = json.getAsString();
-                NbtElement nbt = NbtHelper.fromNbtProviderString(nbtString);
-                if (!(nbt instanceof NbtCompound compound)) {
-                    return ItemStack.EMPTY;
+                // 整串物品 NBT → ItemStack 的解析统一委托 ItemStrings（与 /give 整串格式同一实现）
+                ItemStack stack = cn.woshiikun_1145.mcmod.choco.cssf.util.ItemStrings
+                        .fromNbtString(nbtString, lookup);
+                if (stack.isEmpty()) {
+                    // 快照中不应出现空物品：解析失败时记录原始串便于排查损坏数据
+                    Cssf.LOGGER.warn("[CSSF - InventoryManager] Failed to deserialize ItemStack: {}", nbtString);
                 }
-                return ItemStack.fromNbt(lookup, compound).orElse(ItemStack.EMPTY);
+                return stack;
             } catch (Exception e) {
                 Cssf.LOGGER.warn("[CSSF - InventoryManager] Failed to deserialize ItemStack", e);
                 return ItemStack.EMPTY;

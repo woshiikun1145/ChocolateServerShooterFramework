@@ -135,20 +135,31 @@ public final class CssfUi {
      * 返回值：无
      */
     public static void drawScreenMask(int argb) {
+        MinecraftClient client = MinecraftClient.getInstance();
+        fillImmediate(0, 0, client.getWindow().getScaledWidth(),
+                client.getWindow().getScaledHeight(), argb);
+    }
+
+    /**
+     * 【作用】以立即模式绘制纯色矩形：顶点直接提交进 framebuffer，不经过 DrawContext
+     *         批处理管线，落屏顺序即调用顺序。用于"上层覆盖矩形"类场景（如展开的下拉
+     *         选项面板与其悬停底条），保证物理盖住一切先绘制的文字/内容。
+     * 【被谁使用】CssfUi#drawScreenMask（全屏遮罩）、ProfileTabPanel#drawDropdownOverlay（悬停底条）。仅客户端。
+     * 参数：x1/y1/x2/y2 矩形对角（GUI 缩放坐标）；argb 填充色
+     * 返回值：无
+     */
+    public static void fillImmediate(float x1, float y1, float x2, float y2, int argb) {
         RenderSystem.enableBlend();
         RenderSystem.defaultBlendFunc();
         RenderSystem.disableDepthTest();
         try {
             RenderSystem.setShader(GameRenderer::getPositionColorProgram);
-            MinecraftClient client = MinecraftClient.getInstance();
-            float guiW = client.getWindow().getScaledWidth();
-            float guiH = client.getWindow().getScaledHeight();
             Tessellator tessellator = Tessellator.getInstance();
             BufferBuilder buffer = tessellator.begin(VertexFormat.DrawMode.QUADS, VertexFormats.POSITION_COLOR);
-            buffer.vertex(0, 0, 0).color(argb);
-            buffer.vertex(0, guiH, 0).color(argb);
-            buffer.vertex(guiW, guiH, 0).color(argb);
-            buffer.vertex(guiW, 0, 0).color(argb);
+            buffer.vertex(x1, y1, 0).color(argb);
+            buffer.vertex(x1, y2, 0).color(argb);
+            buffer.vertex(x2, y2, 0).color(argb);
+            buffer.vertex(x2, y1, 0).color(argb);
             BufferRenderer.drawWithGlobalProgram(buffer.end());
         } finally {
             RenderSystem.enableDepthTest();
