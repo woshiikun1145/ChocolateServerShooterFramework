@@ -405,8 +405,12 @@ public class MatchManager implements MatchApi {
         // 设置游戏模式（冒险模式，防止破坏）
         player.changeGameMode(GameMode.ADVENTURE);
 
-        // 清空背包并发放竞技装备
-        if (session.isCompetitive()) {
+        // 清空背包并发放装备：爆破图（仅补位路径会走到此处——开局回合初始化负责首发玩家）
+        // 按回合初始化同口径初始化（本图默认装备+满血+拆弹装备 tag，修复补位玩家保留原背包
+        // 参战）；竞技死亡竞赛按全局默认装备；休闲死亡竞赛不干预背包（与开局一致）
+        if (session.isBombMode()) {
+            BombRoundManager.applyRoundInit(session, player, config, true);
+        } else if (session.isCompetitive()) {
             InventoryManager.getInstance().setupCompetitiveGear(player);
         }
 

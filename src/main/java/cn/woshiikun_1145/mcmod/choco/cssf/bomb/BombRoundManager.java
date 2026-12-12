@@ -177,36 +177,10 @@ public class BombRoundManager {
             }
             if (player == null || player.isDead()) continue; // 复活失败（异常兜底）：跳过本回合
 
-            // 治疗：所有玩家每回合满血开局（存活者装备保留，死者装备在下方重发）
-            player.setHealth(player.getMaxHealth());
-            player.extinguish();
-            player.clearStatusEffects();
-
-            // 装备：上一回合死亡（或新加入）的玩家清空背包发本图默认装备；存活者保留当前装备
-            if (wasDead) {
-                player.getInventory().clear();
-                player.getInventory().armor.clear();
-                player.getInventory().offHand.clear();
-                InventoryManager.getInstance().giveDefaultGear(player, config);
-            }
-
-            // 拆弹装备持有（CT 专属，tag = cssf_defuse_kit，非物品）：
-            // 休闲每回合自动打给所有 CT；竞技阵亡清除、存活保留（tag 一直在身上）
-            boolean isCT = !session.isTTeam(session.getPlayerTeam(uuid));
-            if (isCT) {
-                if (!session.isCompetitive()) {
-                    // 休闲爆破：每个 CT 不管要不要都自动获得拆弹装备（用户规格）
-                    player.removeCommandTag(BombInteractionManager.DEFUSE_KIT_TAG);
-                    player.addCommandTag(BombInteractionManager.DEFUSE_KIT_TAG);
-                } else if (wasDead) {
-                    // 竞技爆破：阵亡 CT 拆弹装备丢失
-                    player.removeCommandTag(BombInteractionManager.DEFUSE_KIT_TAG);
-                }
-                // 竞技存活 CT：tag 保留
-            } else {
-                // T 方（含换边后的原 CT）：持有必然失效
-                player.removeCommandTag(BombInteractionManager.DEFUSE_KIT_TAG);
-            }
+            // 治疗 + 装备 + 拆弹装备 tag（统一入口 applyRoundInit，与补位玩家同口径）：
+            // 上一回合死亡（或新加入/换边）的玩家清空背包发本图默认装备，存活者保留当前装备；
+            // 休闲 CT 每回合自动获得拆弹装备，竞技阵亡 CT 清除（存活保留）
+            applyRoundInit(session, player, config, wasDead);
 
             // 按当前阵营传送出生点（爆破图约定：redSpawns=T 出生点，blueSpawns=CT 出生点）
             BlockPos spawn = session.isTTeam(session.getPlayerTeam(uuid))
@@ -254,6 +228,52 @@ public class BombRoundManager {
         String ctName = teamDisplayName(session, session.getOppositeTeam(session.getTTeam()));
         broadcastBomb(session, LangUtil.trs("cssf.msg.round.round_start",
                 session.getRoundNumber(), tName, ctName));
+    }
+
+    /**
+     * 【作用】爆破图玩家回合级初始化统一入口（回合初始化与补位共用，保证两处装备口径一致）：
+     *         满血 + 熄灭 + 清状态效果；treatAsDead=true 时清空背包并按本图默认装备重发
+     *         （首回合/阵亡/换边/补位新加入玩家），false 时保留当前装备（存活者）；
+     *         拆弹装备 tag（cssf_defuse_kit，非物品）按阵营与模式维护——休闲 CT 每次调用
+     *         自动获得（用户规格），竞技 CT 仅 treatAsDead 时清除（存活 CT 保留，需商店购买）。
+     * 【被谁使用】BombRoundManager#startRound（每回合全员）、
+     *           MatchManager#setupPlayer（爆破图补位玩家进局初始化）。仅服务端。
+     * 参数：session 所属对局；player 目标在线玩家（已复活/存活）；config 地图配置；
+     *      treatAsDead 是否按阵亡待遇重发装备
+     * 返回值：无
+     */
+    public static void applyRoundInit(MatchSession session, ServerPlayerEntity player,
+                                      MapConfig config, boolean treatAsDead) {
+        // 治疗：所有玩家满血开局（存活者装备保留，阵亡/新加入者装备在下方重发）
+        player.setHealth(player.getMaxHealth());
+        player.extinguish();
+        player.clearStatusEffects();
+
+        // 装备：阵亡/新加入/换边的玩家清空背包发本图默认装备；存活者保留当前装备
+        if (treatAsDead) {
+            player.getInventory().clear();
+            player.getInventory().armor.clear();
+            player.getInventory().offHand.clear();
+            InventoryManager.getInstance().giveDefaultGear(player, config);
+        }
+
+        // 拆弹装备持有（CT 专属，tag = cssf_defuse_kit，非物品）：
+        // 休闲每回合自动打给所有 CT；竞技阵亡清除、存活保留（tag 一直在身上）
+        boolean isCT = !session.isTTeam(session.getPlayerTeam(player.getUuid()));
+        if (isCT) {
+            if (!session.isCompetitive()) {
+                // 休闲爆破：每个 CT 不管要不要都自动获得拆弹装备（用户规格）
+                player.removeCommandTag(BombInteractionManager.DEFUSE_KIT_TAG);
+                player.addCommandTag(BombInteractionManager.DEFUSE_KIT_TAG);
+            } else if (treatAsDead) {
+                // 竞技爆破：阵亡/新加入 CT 拆弹装备丢失（需商店重新购买）
+                player.removeCommandTag(BombInteractionManager.DEFUSE_KIT_TAG);
+            }
+            // 竞技存活 CT：tag 保留
+        } else {
+            // T 方（含换边后的原 CT）：持有必然失效
+            player.removeCommandTag(BombInteractionManager.DEFUSE_KIT_TAG);
+        }
     }
 
     /** 清空玩家背包主背包与副手中的 C4 物品（回合开始重新指派前清理，防存活 T 残留多枚）。 */
