@@ -1016,6 +1016,82 @@ public class ConfigScreen extends Screen {
             editY += ROW_GAP;
             addHint(editX, editY, "填 http(s):// 开头的图片 URL或 Base64字符串（上限 327680 字符）");
             editY += 11;
+
+            // ---- 本图默认装备（与全局 gear 编辑器同款布局；空列表 = 回退全局默认装备） ----
+            rightScrollables.add(new LabelWidget(editX, editY, Text.literal("本图默认装备:"), 9));
+            editY += 18;
+
+            // 列布局：槽位ID | 物品（可带NBT） | 删除
+            int mapGearSlotFieldWidth = 100;
+            int mapGearItemFieldX = editX + mapGearSlotFieldWidth + 10;
+            int mapGearItemFieldWidth = Math.max(100, Math.min(200, fieldWidth - 140));
+            int mapGearDelX = mapGearItemFieldX + mapGearItemFieldWidth + 10;
+
+            // 表头
+            rightScrollables.add(new LabelWidget(editX, editY, Text.literal("槽位ID"), 9));
+            rightScrollables.add(new LabelWidget(mapGearItemFieldX, editY, Text.literal("物品（可带NBT）"), 9));
+            rightScrollables.add(new LabelWidget(mapGearDelX, editY, Text.literal("删除"), 9));
+            editY += 18;
+
+            for (int i = 0; i < editingMap.getDefaultGear().size(); i++) {
+                GlobalConfig.EquipSlot slot = editingMap.getDefaultGear().get(i);
+                final int idx = i;
+
+                // 输入框1：槽位ID（参考 /item replace entity 的 <slot> 参数）
+                TextFieldWidget mapSlotField = new TextFieldWidget(textRenderer, editX, editY + i * 22, mapGearSlotFieldWidth, 18, Text.literal(""));
+                mapSlotField.setText(slot.getSlot());
+                mapSlotField.setChangedListener(s -> {
+                    editingMap.getDefaultGear().get(idx).setSlot(s);
+                    hasUnsavedChanges = true;
+                });
+                rightScrollables.add(mapSlotField);
+
+                // 输入框2：物品ID（可带数量后缀或组件 SNBT；上限放宽防手持添加导出的组件串被截断）
+                TextFieldWidget mapItemField = new TextFieldWidget(textRenderer, mapGearItemFieldX, editY + i * 22, mapGearItemFieldWidth, 18, Text.literal(""));
+                mapItemField.setMaxLength(4096);
+                mapItemField.setText(slot.getItemId());
+                mapItemField.setChangedListener(s -> {
+                    editingMap.getDefaultGear().get(idx).setItemId(s);
+                    hasUnsavedChanges = true;
+                });
+                rightScrollables.add(mapItemField);
+
+                ButtonWidget delMapGearBtn = ButtonWidget.builder(
+                        Text.literal("×"),
+                        button -> {
+                            editingMap.getDefaultGear().remove(idx);
+                            hasUnsavedChanges = true;
+                            clearChildren();
+                            init();
+                        }
+                ).dimensions(mapGearDelX, editY + i * 22, 16, 18).build();
+                rightScrollables.add(delMapGearBtn);
+            }
+            editY += editingMap.getDefaultGear().size() * 22 + 4;
+
+            ButtonWidget addMapGearBtn = ButtonWidget.builder(
+                    Text.literal("+ 添加装备"),
+                    button -> {
+                        editingMap.getDefaultGear().add(new GlobalConfig.EquipSlot(nextFreeContainerSlot(editingMap.getDefaultGear()), ""));
+                        hasUnsavedChanges = true;
+                        clearChildren();
+                        init();
+                    }
+            ).dimensions(editX, editY, 110, 20).build();
+            rightScrollables.add(addMapGearBtn);
+
+            ButtonWidget addMapGearHandBtn = ButtonWidget.builder(
+                    Text.literal("手持添加 (含组件)"),
+                    button -> addGearFromHand(editingMap.getDefaultGear())
+            ).dimensions(editX + 120, editY, 150, 20).build();
+            rightScrollables.add(addMapGearHandBtn);
+            editY += ROW_GAP;
+
+            addHint(editX, editY, "本图未配置装备的槽位将回退全局默认装备；空列表=完全使用全局默认装备");
+            editY += ROW_GAP;
+            rightScrollables.add(new LabelWidget(editX, editY,
+                    Text.literal("槽位ID参考 /item replace entity 的 <slot>，可用 armor.head/chest/legs/feet/body 或 container.0~35"), 9));
+            editY += ROW_GAP;
         }
 
         return editY;
@@ -1108,7 +1184,7 @@ public class ConfigScreen extends Screen {
             ButtonWidget addGearBtn = ButtonWidget.builder(
                     Text.literal("+ 添加装备"),
                     button -> {
-                        globalConfig.getDefaultGear().add(new GlobalConfig.EquipSlot(nextFreeContainerSlot(), ""));
+                        globalConfig.getDefaultGear().add(new GlobalConfig.EquipSlot(nextFreeContainerSlot(globalConfig.getDefaultGear()), ""));
                         hasUnsavedChanges = true;
                         clearChildren();
                         init();
@@ -1118,7 +1194,7 @@ public class ConfigScreen extends Screen {
 
             ButtonWidget addGearHandBtn = ButtonWidget.builder(
                     Text.literal("手持添加 (含组件)"),
-                    button -> addGearFromHand()
+                    button -> addGearFromHand(globalConfig.getDefaultGear())
             ).dimensions(tabX + 120, globalRowY, 150, 20).build();
             rightScrollables.add(addGearHandBtn);
             globalRowY += ROW_GAP;
@@ -1842,10 +1918,10 @@ public class ConfigScreen extends Screen {
     /**
      * 获取一个未被占用的 container.N 槽位（0~35）
      */
-    private String nextFreeContainerSlot() {
+    private String nextFreeContainerSlot(java.util.List<GlobalConfig.EquipSlot> gear) {
         for (int i = 0; i <= 35; i++) {
             String slot = "container." + i;
-            boolean used = globalConfig.getDefaultGear().stream()
+            boolean used = gear.stream()
                     .anyMatch(g -> slot.equals(g.getSlot()));
             if (!used) return slot;
         }
@@ -1884,6 +1960,16 @@ public class ConfigScreen extends Screen {
             if (id == null || id.isBlank()) continue;
             if (!ItemStrings.isPlausible(id) && invalid.size() < 8) {
                 invalid.add("全局装备: " + shortItemPreview(id));
+            }
+        }
+        // 本图默认装备（defaultGear）同样预校验（空列表=回退全局，无需校验）
+        for (MapConfig m : maps) {
+            for (GlobalConfig.EquipSlot gear : m.getDefaultGear()) {
+                String id = gear.getItemId();
+                if (id == null || id.isBlank()) continue;
+                if (!ItemStrings.isPlausible(id) && invalid.size() < 8) {
+                    invalid.add(m.getId() + " 本图装备: " + shortItemPreview(id));
+                }
             }
         }
         return invalid;
@@ -1926,11 +2012,11 @@ public class ConfigScreen extends Screen {
         init();
     }
 
-    // ---------- 添加手持物品到全局默认装备（槽位=下一个空闲 container.N） ----------
-    private void addGearFromHand() {
+    // ---------- 添加手持物品到默认装备（槽位=下一个空闲 container.N；全局与本图装备共用） ----------
+    private void addGearFromHand(java.util.List<GlobalConfig.EquipSlot> gear) {
         String itemNbt = handItemNbt();
         if (itemNbt == null) return;
-        globalConfig.getDefaultGear().add(new GlobalConfig.EquipSlot(nextFreeContainerSlot(), itemNbt));
+        gear.add(new GlobalConfig.EquipSlot(nextFreeContainerSlot(gear), itemNbt));
         hasUnsavedChanges = true;
         clearChildren();
         init();
