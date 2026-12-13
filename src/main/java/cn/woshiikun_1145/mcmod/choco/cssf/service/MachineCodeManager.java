@@ -155,14 +155,21 @@ public class MachineCodeManager {
         if (bannedCodes.containsKey(key)) return false;
         bannedCodes.put(key, new BannedMachineCode(key, playerName, System.currentTimeMillis()));
         save();
-        // 名单中已有此机器码的在线玩家立即踢出（换号不换机器也无法继续游戏）
+        // 名单中已有此机器码的在线玩家立即踢出（换号不换机器也无法继续游戏）。
+        // 【两阶段踢出】disconnect 会同步触发 DISCONNECT 回调（onDisconnect 移除 playerCodes
+        // 条目），在 playerCodes 迭代中断开连接会抛 ConcurrentModificationException（崩溃实录）——
+        // 必须先收集全部目标、迭代结束后再逐个断开
+        List<ServerPlayerEntity> toKick = new ArrayList<>();
         for (Map.Entry<UUID, String> e : playerCodes.entrySet()) {
             if (!e.getValue().equals(key)) continue;
             ServerPlayerEntity online = Cssf.getServer() != null
                     ? Cssf.getServer().getPlayerManager().getPlayer(e.getKey()) : null;
             if (online != null) {
-                online.networkHandler.disconnect(Text.literal(LangUtil.trs("cssf.msg.ban.machinecode_kicked")));
+                toKick.add(online);
             }
+        }
+        for (ServerPlayerEntity online : toKick) {
+            online.networkHandler.disconnect(Text.literal(LangUtil.trs("cssf.msg.ban.machinecode_kicked")));
         }
         return true;
     }

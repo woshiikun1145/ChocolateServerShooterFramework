@@ -69,11 +69,11 @@ public final class MatchSoundPlayer {
         }
     }
 
-    /** 单播本体：遍历会话在线玩家，向各玩家自身坐标发 PlaySoundS2CPacket（MASTER 分类，非定位）。 */
+    /** 单播本体：遍历会话在线玩家与观察者，向各玩家自身坐标发 PlaySoundS2CPacket（MASTER 分类，非定位）。 */
     private static void sendToSession(MatchSession session, SoundEvent sound, float volume, float pitch) {
         MinecraftServer server = Cssf.getServer();
         if (server == null) return;
-        for (UUID uuid : session.getAllPlayers()) {
+        for (UUID uuid : session.getAllAudience()) {
             ServerPlayerEntity player = server.getPlayerManager().getPlayer(uuid);
             if (player != null) {
                 playToPlayer(player, sound, volume, pitch);

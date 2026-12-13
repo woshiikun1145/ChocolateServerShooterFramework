@@ -147,6 +147,12 @@ public class MatchSession {
     // 未投票/投票中/超时未通过一律隐藏名牌，仅"同意 > 反对"通过时改为显示。
     // 字段名保持 hideNameTags（true=隐藏）不变，随 HUD extraJson 的 nameTagsHidden 下发，对局结束复位
     private boolean hideNameTags = true;
+    /**
+     * 本局天气覆盖（开局天气投票结果，会话级、对局结束随会话销毁）：
+     * null=未覆盖（客户端走地图配置 weatherOverride）；"DEFAULT"=投票不通过强制跟随真实天气（覆盖地图配置）；
+     * "CLEAR"/"RAIN"/"THUNDER"/"SNOW"=会话强制天气。经 HUD extraJson 的 weather 下发。
+     */
+    private String weatherOverride;
 
     // 构造：初始化空局，阶段为 IDLE，待 MatchManager 填充队伍并进入准备阶段
     public MatchSession(String mapName) {
@@ -242,6 +248,20 @@ public class MatchSession {
         Set<UUID> all = new HashSet<>();
         all.addAll(redPlayers);
         all.addAll(bluePlayers);
+        return all;
+    }
+
+    /**
+     * 【作用】返回对局广播收件人集合（副本，修改不影响原集合）：两队玩家 ∪ 观察者——
+     *         供击杀消息/回合播报/状态消息/MVP 音乐/对局音效等信息与氛围类广播遍历，
+     *         使观战对局的观察者与对局玩家接收一致；传送/装备/经济/结算等操作类
+     *         遍历仍走 getAllPlayers（观察者不参与对局操作）。
+     * 【被谁使用】EventListener（击杀消息）、MatchSoundPlayer（对局音效）、MvpMusicManager（MVP 音乐）、
+     *           MatchManager.broadcastMatchStatus / BombRoundManager.broadcastBomb / NetworkHandler.broadcastToMatch（对局消息）。
+     */
+    public Set<UUID> getAllAudience() {
+        Set<UUID> all = getAllPlayers();
+        all.addAll(observers);
         return all;
     }
 
@@ -644,6 +664,13 @@ public class MatchSession {
 
     public boolean isHideNameTags() { return hideNameTags; }
     public void setHideNameTags(boolean v) { this.hideNameTags = v; }
+
+    /**
+     * 【作用】本局天气覆盖（开局天气投票结果写入；HUD extraJson 组装时读取）。
+     * 语义见字段注释：null=走地图配置，"DEFAULT"=强制真实，其余=会话强制天气。
+     */
+    public String getWeatherOverride() { return weatherOverride; }
+    public void setWeatherOverride(String weatherOverride) { this.weatherOverride = weatherOverride; }
 
     /**
      * 【作用】重置名牌隐藏投票的全部临时状态（投票进行标志/截止时间/票数/已投名单/票态/结果）。

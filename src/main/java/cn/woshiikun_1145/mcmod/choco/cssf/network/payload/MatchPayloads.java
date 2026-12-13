@@ -208,6 +208,7 @@ public final class MatchPayloads {
             MATCH_READY_TEAM,     // 匹配成功流程第一步：提交偏爱队伍（target="T"/"CT"/"NONE"，10 秒超时按无偏好）
             MATCH_READY_VOTE,     // 匹配成功流程第二步：名牌显示投票（target="SHOW"/"HIDE"，10 秒超时按弃票）
             MATCH_READY_START_VOTE, // 开局投票（人满后发起）：是否立刻开局（target="YES"/"NO"，10 秒超时按反对）
+            MATCH_READY_WEATHER,  // 匹配成功流程天气步：是否使用配置的对局天气（target="USE"/"SKIP"/"ABSTAIN"，10 秒超时按弃权；不通过本局跟随真实天气）
             REQUEST_HISTORY,      // 请求自己的近 10 次对局历史战绩（服务端下发 MatchHistoryPayload，末尾追加保持 ordinal 兼容）
             JOIN_SPECTATE         // 观战对局：作为观察者加入进行中的对局（target=对局 sessionId，服务端校验互斥后旁观模式进场）
         }
@@ -378,7 +379,7 @@ public final class MatchPayloads {
      * 客户端 ClientNetworkHandler 注册接收器 → 打开/更新/关闭 MatchReadyScreen。
      */
     public record MatchReadyPayload(
-            String step,          // START_VOTE / TEAM / NAMETAGS / DONE
+            String step,          // START_VOTE / WEATHER / TEAM / NAMETAGS / DONE
             String mapName,       // 地图显示名（DONE 时为空）
             String modeName,      // 模式显示名（DONE 时为空）
             int remainingSeconds, // 本步剩余秒数（DONE 时为 0）
@@ -387,10 +388,12 @@ public final class MatchPayloads {
             int totalVoters,      // 开局投票资格人数（仅 START_VOTE 携带，其余步骤为 0）
             String playersJson,   // 已匹配玩家名单 JSON（名字数组 ["p1","p2"]；DONE 时为空）
             String votesJson      // 投票状况 JSON {"yes":["p1"],"no":["p2"],"abstain":["p3"]}
-                                  // （开局投票=是/否/弃权名单，名牌投票=显示/隐藏/弃权名单；其余步骤空）
+                                  // （开局投票=是/否/弃权名单，名牌投票=显示/隐藏/弃权名单，
+                                  //   天气投票=使用/不使用/弃权名单；其余步骤空）
     ) implements CustomPayload {
 
         public static final String STEP_START_VOTE = "START_VOTE";
+        public static final String STEP_WEATHER = "WEATHER";
         public static final String STEP_TEAM = "TEAM";
         public static final String STEP_NAMETAGS = "NAMETAGS";
         public static final String STEP_DONE = "DONE";

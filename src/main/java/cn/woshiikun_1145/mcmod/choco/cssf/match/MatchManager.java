@@ -178,23 +178,25 @@ public class MatchManager implements MatchApi {
     }
 
     public boolean startMatch(String mapId, boolean competitive, List<ServerPlayerEntity> redPlayers, List<ServerPlayerEntity> bluePlayers) {
-        // 兼容旧签名：无队伍偏好与名牌预决定（命令/API 调用方），名牌按开局后投票流程
-        return startMatch(mapId, competitive, redPlayers, bluePlayers, null, null);
+        // 兼容旧签名：无队伍偏好与名牌预决定（命令/API 调用方），名牌按开局后投票流程；
+        // 天气走地图配置（无会话覆盖）
+        return startMatch(mapId, competitive, redPlayers, bluePlayers, null, null, null);
     }
 
     /**
-     * 按指定模式开局（完整版）：支持玩家队伍偏好与名牌预决定（匹配成功两步确认流程传入）。
-     * 【被谁使用】QueueManager#startMatchFromQueue（地图队列开局，快速匹配流程结束后同用此路径，
-     *           携带偏好与名牌结果）、兼容旧签名的重载；服务端。
+     * 【作用】创建对局（QueueManager#startMatchFromQueue 开局路径专用）：
+     *         校验地图/出生点/包点/冷却/占用后建立会话，写入名牌投票结果与天气投票结果。
      * @param competitive true=竞技模式（存/清背包、发默认装备、可用商店、允许友伤），false=休闲
      * @param teamPrefs   玩家偏爱队伍（uuid → "T"/"CT"/"NONE"）；爆破图且非空时预指定红队=T 方
      *                    （分队算法已按偏好预放置），回合状态机跳过随机攻防；null/死亡竞赛图忽略
      * @param nameTagsShow 名牌投票预决定结果（true=显示 / false=隐藏 / null=未预决定，
      *                    保持开局后 30 秒名牌投票流程）
+     * @param weatherOverride 天气投票结果（"DEFAULT"=本局强制跟随真实天气；"CLEAR"/"RAIN"/
+     *                       "THUNDER"/"SNOW"=会话覆盖天气；null=本局走地图配置）
      * @return 开局是否成功（失败时调用方应保留玩家在队列中）
      */
     public boolean startMatch(String mapId, boolean competitive, List<ServerPlayerEntity> redPlayers, List<ServerPlayerEntity> bluePlayers,
-                              java.util.Map<UUID, String> teamPrefs, Boolean nameTagsShow) {
+                              java.util.Map<UUID, String> teamPrefs, Boolean nameTagsShow, String weatherOverride) {
         // 【作用】校验地图配置存在且已启用，否则拒绝开局
         MapConfig config = ConfigManager.getInstance().getMap(mapId);
         if (config == null || !config.isEnabled()) {
@@ -292,6 +294,10 @@ public class MatchManager implements MatchApi {
             session.setTTeam(1);
             session.markTTeamPreAssigned();
         }
+
+        // 【作用】写入本局天气投票结果（开局天气投票不通过时为 "DEFAULT"=覆盖地图配置跟随真实；
+        //        通过时为配置快照值；null=地图未配置天气，本局走地图配置——随 HUD extraJson 下发）
+        session.setWeatherOverride(weatherOverride);
 
         // 【作用】进入准备阶段并注册会话，此后由 tick 按秒推进
         session.setPhase(MatchSession.GamePhase.PREPARING);
@@ -1590,6 +1596,20 @@ public class MatchManager implements MatchApi {
         if (observerView) {
             o.addProperty("ob", true);
         }
+        // 【作用】本局生效天气/时间（客户端环境覆盖的唯一数据源，服务端统一决策）：
+        //        天气=开局天气投票的会话覆盖优先，回退地图配置；时间=地图配置刻数（无会话级）。
+        //        跟随真实（DEFAULT / -1）时不下发，客户端默认走原版真实值；天气投票结果变化
+        //        经每秒 HUD 快照对比自动重发（extraJson 已纳入快照）
+        MapConfig envMap = ConfigManager.getInstance().getMap(session.getMapName());
+        String envWeather = session.getWeatherOverride() != null ? session.getWeatherOverride()
+                : envMap != null ? envMap.getWeatherOverride() : "DEFAULT";
+        if (!"DEFAULT".equals(envWeather)) {
+            o.addProperty("weather", envWeather);
+        }
+        long envTimeTicks = envMap != null ? envMap.getEffectiveTimeTicks() : -1L;
+        if (envTimeTicks >= 0) {
+            o.addProperty("time", envTimeTicks);
+        }
         if (session.isBombMode()) {
             o.addProperty("bombMode", true);
             o.addProperty("round", session.getRoundNumber());
@@ -1604,8 +1624,7 @@ public class MatchManager implements MatchApi {
                     && !BombRoundManager.getInstance().isDetonationPending(session.getSessionId()));
             o.addProperty("bombTimer", session.getBombTimerSeconds());
             // 购买窗口：冻结时间 + 开局后 N 秒（与 EconomyManager 购买判定同源）
-            MapConfig hudMap = ConfigManager.getInstance().getMap(session.getMapName());
-            o.addProperty("buyTime", EconomyManager.getInstance().isBuyWindowOpen(session, hudMap));
+            o.addProperty("buyTime", EconomyManager.getInstance().isBuyWindowOpen(session, envMap));
             // 整队离线等待重连（挂起对局推进中的提示）
             o.addProperty("waiting", session.isWaitingReconnect());
             // 拆弹进行中警告（精确进度由拆弹者 action bar 实时显示；带 kit/裸拆时长不同，
@@ -1754,7 +1773,7 @@ public class MatchManager implements MatchApi {
     }
 
     /**
-     * 【作用】向会话全体在线玩家广播对局状态消息（开局预告/倒计时/结算），经网络包统一下发。
+     * 【作用】向会话全体在线玩家与观察者广播对局状态消息（开局预告/倒计时/结算），经网络包统一下发。
      * 【被谁使用】startMatch、tickPreparing、endMatch（服务端内部）。
      */
     public void broadcastMatchStatus(MatchSession session, MatchStatusPayload.StatusType type, String message) {
@@ -1763,7 +1782,7 @@ public class MatchManager implements MatchApi {
 
         MatchStatusPayload payload = new MatchStatusPayload(type, message, session.getRedKills(), session.getBlueKills());
 
-        for (UUID uuid : session.getAllPlayers()) {
+        for (UUID uuid : session.getAllAudience()) {
             ServerPlayerEntity player = server.getPlayerManager().getPlayer(uuid);
             if (player != null) {
                 // 仅通过 payload 发送，客户端收到后统一展示；服务端不再 sendMessage，避免消息显示两遍

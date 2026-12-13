@@ -19,22 +19,26 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * 【作用】匹配开局流程（三阶段，地图队列与快速匹配共用同一流程）：队列人满（达到开局最低人数）
+ * 【作用】匹配开局流程（四阶段，地图队列与快速匹配共用同一流程）：队列人满（达到开局最低人数）
  *         或快速匹配玩家达成某地图开局条件后——
  *         阶段①开局投票：弹窗询问是否立刻开局（10 秒，超时按反对），玩家投票后向全体
  *         广播实时票数（同意/反对/资格人数）；
  *         同意过半（> 资格人数/2）且同意 ≥ 2 → 立即通过；全员投完按多数判定；
  *         通过 → 聊天播报"<player_name>，您已匹配成功。"并进入阶段②；
  *         超时/未通过 → 聊天提示投票未通过并结束流程（人数仍达标时冷却 10 秒后重新发起）。
- *         阶段②队伍偏好：弹出界面询问偏爱队伍（T/CT/无偏好，10 秒超时按无偏好）。
- *         阶段③名牌投票：弹出界面投票是否显示玩家名牌（显示/隐藏，10 秒超时按弃票）。
- *         全部完成后开局：统一经 startMatchFromQueue（分队考虑偏好，流程玩家含快速匹配并入者）。
+ *         阶段②天气投票（仅地图配置了非 DEFAULT 天气时插入，否则跳过）：投票是否使用配置的
+ *         对局天气（使用/不使用/弃权，10 秒超时按弃权）；使用票 > 不使用票 → 本局使用配置天气
+ *         （会话覆盖），否则本局跟随真实天气（会话覆盖=DEFAULT）；结果聊天播报。
+ *         阶段③队伍偏好：弹出界面询问偏爱队伍（T/CT/无偏好，10 秒超时按无偏好）。
+ *         阶段④名牌投票：弹出界面投票是否显示玩家名牌（显示/隐藏，10 秒超时按弃票）。
+ *         全部完成后开局：统一经 startMatchFromQueue（分队考虑偏好，流程玩家含快速匹配并入者，
+ *         天气投票结果写入会话随 HUD 下发）。
  *         快速匹配不再有独立流程：engine 达成开局条件时调 {@link #joinOrStartForMap} 发起或
  *         并入目标地图的流程（key = queueKey(mapId, mode)）。
  * 【被谁使用】QueueManager（地图队列人满时 start、每秒 tick、开局时 startMatchFromQueue、
  *           dissolveQueuesForMap 时 cancelByMap）；QuickMatchEngine（hasFlowForAny 判定、
- *           joinOrStartForMap 发起/并入）；NetworkHandler（MATCH_READY_START_VOTE/TEAM/VOTE
- *           回包）；仅服务端。
+ *           joinOrStartForMap 发起/并入）；NetworkHandler（MATCH_READY_START_VOTE/TEAM/VOTE/
+ *           WEATHER 回包）；仅服务端。
  */
 public class MatchStartFlow {
 
@@ -42,8 +46,9 @@ public class MatchStartFlow {
 
     /** 流程阶段 */
     private static final int PHASE_VOTE = 0;
-    private static final int PHASE_TEAM = 1;
-    private static final int PHASE_NAMETAGS = 2;
+    private static final int PHASE_WEATHER = 1;
+    private static final int PHASE_TEAM = 2;
+    private static final int PHASE_NAMETAGS = 3;
     /** 每步时长（秒） */
     private static final int STEP_SECONDS = 10;
     /** 投票未通过后的冷却（毫秒）：防止每秒重复发起投票刷屏 */
@@ -71,18 +76,31 @@ public class MatchStartFlow {
         long deadlineMillis;
         /** 阶段①开局投票（true=同意 / false=反对；缺省=反对） */
         final Map<UUID, Boolean> startVotes = new HashMap<>();
+        /** 天气投票（true=使用配置天气 / false=不使用（跟随真实） / null=弃权）；needsWeatherVote=false 时不进入该阶段 */
+        final Map<UUID, Boolean> weatherVotes = new HashMap<>();
         /** 阶段②队伍偏好（缺省=无偏好） */
         final Map<UUID, String> teamPrefs = new HashMap<>();
         /** 阶段③名牌投票（true=显示 / false=隐藏；缺省=弃票不计数） */
         final Map<UUID, Boolean> nameVotes = new HashMap<>();
+        /** 是否需要天气投票：地图配置了非 DEFAULT 天气时为 true（开局流程插入天气确认步） */
+        final boolean needsWeatherVote;
+        /** 发起时的天气配置快照（防流程期间配置被改）；needsWeatherVote=false 时为 "DEFAULT" */
+        final String weatherOverride;
+        /** 天气投票结算结果（"DEFAULT"=跟随真实；其余=会话覆盖值），开局时写入会话 */
+        String weatherResult;
 
-        Flow(String key, String mapId, String mode, String mapDisplay, List<UUID> players) {
+        Flow(String key, String mapId, String mode, String mapDisplay, List<UUID> players, MapConfig config) {
             this.key = key;
             this.mapId = mapId;
             this.mode = mode;
             this.mapDisplay = mapDisplay;
             this.players = players;
             this.onlineAtStart = new HashSet<>(players);
+            // 天气配置快照：发起时读取（流程期间管理员改配置不影响本流程的投票与结果）
+            String weather = config == null ? "DEFAULT" : config.getWeatherOverride();
+            this.weatherOverride = weather;
+            this.needsWeatherVote = !"DEFAULT".equals(weather);
+            this.weatherResult = null;
         }
     }
 
@@ -116,7 +134,7 @@ public class MatchStartFlow {
         if (online.isEmpty()) return;
 
         String display = config != null ? config.getDisplayName() : LangUtil.trs("cssf.msg.flow.quick_match_name");
-        Flow flow = new Flow(key, mapId, mode, display, online);
+        Flow flow = new Flow(key, mapId, mode, display, online, config);
         flow.deadlineMillis = System.currentTimeMillis() + STEP_SECONDS * 1000L;
         flows.put(key, flow);
         broadcast(flow, phasePayload(flow, STEP_SECONDS));
@@ -124,14 +142,20 @@ public class MatchStartFlow {
     }
 
     /**
-     * 【作用】流程每秒推进：开局投票（全员响应/超时）→ 两步确认（全员响应/超时）→ 结算开局。
+     * 【作用】流程每秒推进：开局投票（全员响应/超时）→ 天气投票（有配置时）→ 两步确认
+     *         （全员响应/超时）→ 结算开局。
      * 【被谁使用】QueueManager#tryMatch（服务端每秒）。仅服务端。
      */
     public void tick() {
         for (String key : new ArrayList<>(flows.keySet())) {
             Flow flow = flows.get(key);
             if (flow == null) continue;
-            Map<UUID, Boolean> currentVotes = flow.phase == PHASE_VOTE ? flow.startVotes : flow.nameVotes;
+            Map<UUID, Boolean> currentVotes = switch (flow.phase) {
+                case PHASE_VOTE -> flow.startVotes;
+                case PHASE_WEATHER -> flow.weatherVotes;
+                case PHASE_TEAM -> null;
+                default -> flow.nameVotes;
+            };
             boolean allResponded = flow.phase == PHASE_TEAM
                     ? flow.teamPrefs.size() >= flow.onlineAtStart.size()
                     : currentVotes.size() >= flow.onlineAtStart.size();
@@ -140,6 +164,7 @@ public class MatchStartFlow {
 
             switch (flow.phase) {
                 case PHASE_VOTE -> concludeVote(flow, allResponded);
+                case PHASE_WEATHER -> concludeWeather(flow);
                 case PHASE_TEAM -> advanceToNameTags(flow);
                 case PHASE_NAMETAGS -> conclude(flow);
             }
@@ -183,6 +208,15 @@ public class MatchStartFlow {
                 player.sendMessage(LangUtil.tr("cssf.msg.flow.match_success", player.getName().getString()), false);
             }
         }
+        // 天气投票（地图配置了非 DEFAULT 天气时插入）：确认本局是否使用配置天气
+        if (flow.needsWeatherVote) {
+            flow.phase = PHASE_WEATHER;
+            flow.deadlineMillis = System.currentTimeMillis() + STEP_SECONDS * 1000L;
+            broadcast(flow, phasePayload(flow, STEP_SECONDS));
+            Cssf.LOGGER.info("[CSSF - MatchStartFlow] Start vote for queue {} PASSED ({} yes / {} no), entering weather phase",
+                    flow.key, yes, no);
+            return;
+        }
         // 【修改】死斗等非爆破图没有 T/CT 阵营（队伍偏好无意义，且客户端此前会错误显示 CT/T 选项）：
         //         跳过阶段②直接进入名牌投票；爆破图进入阶段②
         MapConfig flowMap = ConfigManager.getInstance().getMap(flow.mapId);
@@ -192,6 +226,29 @@ public class MatchStartFlow {
         broadcast(flow, phasePayload(flow, STEP_SECONDS));
         Cssf.LOGGER.info("[CSSF - MatchStartFlow] Start vote for queue {} PASSED ({} yes / {} no), entering {} phase",
                 flow.key, yes, no, bombFlow ? "team-preference" : "name-tag (skipped team for non-bomb)");
+    }
+
+    /**
+     * 天气投票结算：使用票 > 不使用票 → 本局使用配置天气（会话覆盖=配置快照值）；
+     * 不使用票 ≥ 使用票（含平票）或全员弃权 → 本局跟随真实天气（会话覆盖=DEFAULT）。
+     * 未响应者按弃权不计数。结果随播报后进入队伍偏好（爆破图）或名牌投票（死亡竞赛图）。
+     */
+    private void concludeWeather(Flow flow) {
+        int use = countYes(flow.weatherVotes);
+        int skip = countNo(flow.weatherVotes);
+        flow.weatherResult = use > skip ? flow.weatherOverride : "DEFAULT";
+        // 结果播报（聊天栏，全体流程成员）
+        chatAll(flow, LangUtil.trs("cssf.msg.flow.weather_result",
+                "DEFAULT".equals(flow.weatherResult)
+                        ? LangUtil.trs("cssf.msg.flow.weather_result_default")
+                        : LangUtil.trs("cssf.msg.flow.weather_result_use")));
+        MapConfig flowMap = ConfigManager.getInstance().getMap(flow.mapId);
+        boolean bombFlow = flowMap != null && flowMap.isBombMap();
+        flow.phase = bombFlow ? PHASE_TEAM : PHASE_NAMETAGS;
+        flow.deadlineMillis = System.currentTimeMillis() + STEP_SECONDS * 1000L;
+        broadcast(flow, phasePayload(flow, STEP_SECONDS));
+        Cssf.LOGGER.info("[CSSF - MatchStartFlow] Weather vote for queue {} concluded: {} ({} use / {} skip)",
+                flow.key, flow.weatherResult, use, skip);
     }
 
     /** 阶段②结算：未响应者按无偏好；进入阶段③（名牌投票，10 秒）。 */
@@ -216,8 +273,9 @@ public class MatchStartFlow {
         Map<UUID, String> prefs = new HashMap<>(flow.teamPrefs);
         broadcast(flow, new MatchReadyPayload(MatchReadyPayload.STEP_DONE, "", "", 0, 0, 0, 0, "", ""));
 
-        QueueManager.getInstance().startMatchFromQueue(flow.mapId, flow.mode, flow.players, prefs, nameTagsShow);
-        Cssf.LOGGER.info("[CSSF - MatchStartFlow] Flow concluded for queue {}: prefs={}", flow.key, prefs.size());
+        QueueManager.getInstance().startMatchFromQueue(flow.mapId, flow.mode, flow.players, prefs, nameTagsShow, flow.weatherResult);
+        Cssf.LOGGER.info("[CSSF - MatchStartFlow] Flow concluded for queue {}: prefs={}, weather={}",
+                flow.key, prefs.size(), flow.weatherResult);
     }
 
     // ==================== 快速匹配并入（与目标地图共用投票流程） ====================
@@ -295,6 +353,12 @@ public class MatchStartFlow {
             return new MatchReadyPayload(MatchReadyPayload.STEP_START_VOTE,
                     flow.mapDisplay, QueueManager.modeDisplayName(flow.mode), remainingSeconds,
                     yes, no, flow.onlineAtStart.size(), playersJson, buildVotesJson(flow.startVotes));
+        }
+        if (flow.phase == PHASE_WEATHER) {
+            // 天气投票同样下发投票状况名单（使用/不使用/弃权 三组），客户端行标签随步骤切换
+            return new MatchReadyPayload(MatchReadyPayload.STEP_WEATHER,
+                    flow.mapDisplay, QueueManager.modeDisplayName(flow.mode), remainingSeconds, 0, 0, 0,
+                    playersJson, buildVotesJson(flow.weatherVotes));
         }
         if (flow.phase == PHASE_TEAM) {
             // 阶段②同样下发投票状况名单（T/CT/无偏好 三组），客户端把行标签换成队伍选项后实时展示
@@ -446,6 +510,32 @@ public class MatchStartFlow {
         player.sendMessage(LangUtil.tr("cssf.msg.flow.nametags_recorded",
                 show == null ? LangUtil.trs("cssf.msg.flow.vote_abstain")
                         : show ? LangUtil.trs("cssf.msg.flow.nametags_show_opt") : LangUtil.trs("cssf.msg.flow.nametags_hide_opt")), false);
+        // 投票实时状况：向流程全体推送更新后的名单（与阶段①一致）
+        broadcast(flow, phasePayload(flow, remainingSecondsOf(flow)));
+    }
+
+    /**
+     * 【作用】天气投票回包（target="USE"/"SKIP"/"ABSTAIN"；不回包 = 弃权）：
+     *         USE=使用配置的对局天气、SKIP=不使用（本局跟随真实）、ABSTAIN=显式弃权
+     *         （计入已响应名额但不计入使用/不使用票数）。
+     *         记录成功后向流程全体广播携带最新投票状况名单的更新（卡片实时展示）。
+     * 【被谁使用】NetworkHandler MATCH_READY_WEATHER 分支。仅服务端。
+     */
+    public void handleWeather(ServerPlayerEntity player, String target) {
+        Flow flow = flowOf(player);
+        if (flow == null || flow.phase != PHASE_WEATHER) return;
+        String t = target == null ? "" : target;
+        Boolean use = "USE".equalsIgnoreCase(t) ? Boolean.TRUE
+                : "SKIP".equalsIgnoreCase(t) ? Boolean.FALSE
+                : "ABSTAIN".equalsIgnoreCase(t) ? null : Boolean.FALSE;
+        if (flow.weatherVotes.containsKey(player.getUuid())) {
+            player.sendMessage(LangUtil.tr("cssf.msg.flow.already_voted"), false);
+            return;
+        }
+        flow.weatherVotes.put(player.getUuid(), use);
+        player.sendMessage(LangUtil.tr("cssf.msg.flow.weather_recorded",
+                use == null ? LangUtil.trs("cssf.msg.flow.vote_abstain")
+                        : use ? LangUtil.trs("cssf.msg.flow.weather_use_opt") : LangUtil.trs("cssf.msg.flow.weather_skip_opt")), false);
         // 投票实时状况：向流程全体推送更新后的名单（与阶段①一致）
         broadcast(flow, phasePayload(flow, remainingSecondsOf(flow)));
     }

@@ -702,7 +702,7 @@ public class BombRoundManager {
                             config.getBombSettings().getExplosionSoundRange() / 16.0f, 1.0f,
                             world.getRandom().nextLong());
             MinecraftServer server = Cssf.getServer();
-            for (UUID uuid : session.getAllPlayers()) {
+            for (UUID uuid : session.getAllAudience()) {
                 ServerPlayerEntity player = server != null ? server.getPlayerManager().getPlayer(uuid) : null;
                 if (player != null) {
                     player.networkHandler.sendPacket(fusePacket);
@@ -1010,14 +1010,14 @@ public class BombRoundManager {
         return cached != null ? cached : uuid.toString().substring(0, 8);
     }
 
-    /** 向对局全员广播消息（走 MatchStatusPayload，与现有消息通道一致）。 */
+    /** 向对局全员与观察者广播消息（走 MatchStatusPayload，与现有消息通道一致）。 */
     private void broadcastBomb(MatchSession session, String message) {
         MinecraftServer server = Cssf.getServer();
         if (server == null) return;
         MatchStatusPayload payload = new MatchStatusPayload(
                 MatchStatusPayload.StatusType.MATCH_STARTING, message,
                 session.getRedKills(), session.getBlueKills());
-        for (UUID uuid : session.getAllPlayers()) {
+        for (UUID uuid : session.getAllAudience()) {
             ServerPlayerEntity player = server.getPlayerManager().getPlayer(uuid);
             if (player != null) {
                 NetworkHandler.sendMatchStatus(player, payload);

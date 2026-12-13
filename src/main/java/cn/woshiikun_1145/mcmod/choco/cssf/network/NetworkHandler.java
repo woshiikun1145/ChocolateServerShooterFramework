@@ -893,6 +893,10 @@ public class NetworkHandler {
                     // 开局投票回包（人满后弹窗询问是否立刻开局，target="YES"/"NO"，超时按反对）
                     cn.woshiikun_1145.mcmod.choco.cssf.match.MatchStartFlow.getInstance()
                             .handleStartVote(player, payload.target());
+            case MATCH_READY_WEATHER ->
+                    // 天气投票回包（地图配置了天气时的开局流程插入步，target="USE"/"SKIP"/"ABSTAIN"，超时按弃权）
+                    cn.woshiikun_1145.mcmod.choco.cssf.match.MatchStartFlow.getInstance()
+                            .handleWeather(player, payload.target());
             case REFUND_ITEM -> {
                 // 商店撤回：撤销本人对指定商品的最近一次购买（mapName=商品平铺索引的十进制字符串，
                 // -1 = 拆弹装备）。收回物品 + 返款；校验与物品收回全部在服务端。
@@ -1385,7 +1389,7 @@ public class NetworkHandler {
         MatchStatusPayload payload = new MatchStatusPayload(
                 MatchStatusPayload.StatusType.MATCH_STARTING, message,
                 session.getRedKills(), session.getBlueKills());
-        for (UUID uuid : session.getAllPlayers()) {
+        for (UUID uuid : session.getAllAudience()) {
             ServerPlayerEntity player = server.getPlayerManager().getPlayer(uuid);
             if (player != null) {
                 sendMatchStatus(player, payload);

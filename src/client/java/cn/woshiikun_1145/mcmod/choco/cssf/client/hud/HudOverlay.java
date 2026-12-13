@@ -90,6 +90,12 @@ public class HudOverlay implements HudRenderCallback {
     // 爆破对局当前回合数（解析自 extraJson 的 round；观察者 HUD 顶部面板显示用）
     static volatile int roundNumber = 0;
 
+    // 【作用】本局生效天气覆盖（HUD extraJson weather 键；"DEFAULT"=跟随真实天气。
+    //        服务端统一决策=开局天气投票的会话覆盖回退地图配置，MatchEnvironmentOverride 读取）
+    static volatile String hudWeather = "DEFAULT";
+    // 【作用】本局生效时间刻数（HUD extraJson time 键；-1=跟随真实时间）
+    static volatile long hudTimeTicks = -1L;
+
     // ==================== 胜利横幅 / MVP 音乐横幅（顶部 HUD 下方，CS2 风格） ====================
     // 胜利横幅：归属队伍(1/2, 0=无)/标题/副标题/截止时间戳（解析自 hud_data.extraJson）
     private static volatile int bannerTeam = 0;
@@ -791,6 +797,12 @@ public class HudOverlay implements HudRenderCallback {
             // 【作用】暂停状态（两模式通用；字段缺省=未暂停。须在 !bombMode 提前返回之前解析）
             matchPaused = o.has("paused") && o.get("paused").isJsonPrimitive() && o.get("paused").getAsBoolean();
             pauseRemaining = matchPaused ? optInt(o, "pauseRemaining") : 0;
+            // 【作用】本局生效天气/时间（两模式通用；服务端统一决策=会话投票覆盖回退地图配置，
+            //        仅非真实值时下发，缺键复位走原版。须在 !bombMode 提前返回之前解析，
+            //        否则死亡竞赛对局收不到覆盖值。MatchEnvironmentOverride 据此做环境覆盖）
+            hudWeather = o.has("weather") && o.get("weather").isJsonPrimitive()
+                    ? o.get("weather").getAsString() : "DEFAULT";
+            hudTimeTicks = o.has("time") && o.get("time").isJsonPrimitive() ? o.get("time").getAsLong() : -1L;
             if (!bombMode) {
                 buyWindowOpen = false;
                 waitingReconnect = false;
@@ -905,6 +917,8 @@ public class HudOverlay implements HudRenderCallback {
         waitingReconnect = false;
         defuseInProgress = false;
         nameTagsHidden = false;
+        hudWeather = "DEFAULT";
+        hudTimeTicks = -1L;
         bannerTeam = 0;
         bannerText = "";
         bannerSub = "";
@@ -965,9 +979,26 @@ public class HudOverlay implements HudRenderCallback {
     /**
      * 【作用】读取当前对局的地图 ID（HUD 数据包携带的 mapName，与服务端 maps.json 的地图 id
      *         同一键空间；未在对局时为空串）。
-     * 【被谁使用】BombsiteMarkerRenderer 从 ConfigDataCache 匹配当前对局的地图配置。仅客户端。
+     * 【被谁使用】BombsiteMarkerRenderer 从 ConfigDataCache 匹配当前对局的地图配置、
+     *           MatchEnvironmentOverride 查地图边界（雪覆盖范围）。仅客户端。
      */
     public static String getMapName() {
         return mapName;
+    }
+
+    /**
+     * 【作用】读取本局生效天气覆盖（HUD extraJson weather；"DEFAULT"=跟随真实天气）。
+     * 【被谁使用】MatchEnvironmentOverride（ClientWorld 天气覆盖判定）。仅客户端。
+     */
+    public static String getHudWeather() {
+        return hudWeather;
+    }
+
+    /**
+     * 【作用】读取本局生效时间刻数（HUD extraJson time；-1=跟随真实时间，0~24000=覆盖）。
+     * 【被谁使用】MatchEnvironmentOverride（ClientWorld 时间覆盖判定）。仅客户端。
+     */
+    public static long getHudTimeTicks() {
+        return hudTimeTicks;
     }
 }

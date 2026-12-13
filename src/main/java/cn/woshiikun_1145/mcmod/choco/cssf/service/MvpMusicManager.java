@@ -237,7 +237,7 @@ public final class MvpMusicManager {
         if (server == null) return;
 
         MvpMusicPayload payload = new MvpMusicPayload(mvpName, musicName, delayMs, durationMs, bombMode);
-        for (UUID uuid : session.getAllPlayers()) {
+        for (UUID uuid : session.getAllAudience()) {
             ServerPlayerEntity player = server.getPlayerManager().getPlayer(uuid);
             if (player != null) {
                 ServerPlayNetworking.send(player, payload);

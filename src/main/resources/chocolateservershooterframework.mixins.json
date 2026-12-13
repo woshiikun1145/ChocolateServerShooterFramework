@@ -14,7 +14,9 @@
     "SoundSystemMixin",
     "PlayerEntityRendererMixin",
     "ScreenGuardianMixin",
-    "InputMixin"
+    "InputMixin",
+    "WorldEnvironmentMixin",
+    "WorldRendererWeatherMixin"
   ],
   "injectors": {
     "defaultRequire": 1

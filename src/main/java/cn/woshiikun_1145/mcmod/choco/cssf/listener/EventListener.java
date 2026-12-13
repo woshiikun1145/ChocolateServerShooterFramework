@@ -248,7 +248,7 @@ public class EventListener {
             PlayerDataManager.getInstance().addKill(killerUuid);
             PlayerDataManager.getInstance().addDeath(killedUuid);
 
-            // 向对局内全体在线玩家广播击杀消息。
+            // 向对局内全体在线玩家与观察者广播击杀消息。
             // 死亡竞赛附带最新红/蓝比分；爆破模式按回合计分、红/蓝击杀数无意义，
             // 不再残留死亡竞赛式的"击杀加分信息"（2026-11-12 修复）
             var server = killer.getServer();
@@ -263,7 +263,7 @@ public class EventListener {
                             session.getRedKills(),
                             session.getBlueKills()
                     );
-            for (UUID uuid : session.getAllPlayers()) {
+            for (UUID uuid : session.getAllAudience()) {
                 ServerPlayerEntity p = server.getPlayerManager().getPlayer(uuid);
                 if (p != null) {
                     p.sendMessage(Text.literal(message), false);

@@ -383,9 +383,11 @@ public class QueueManager implements QueueApi {
      * 【被谁使用】MatchStartFlow#conclude（流程结算）；服务端。
      * @param teamPrefs    玩家偏爱队伍（uuid → "T"/"CT"/"NONE"；缺省/无偏好按平衡分配；死亡竞赛图忽略）
      * @param nameTagsShow 名牌投票预决定结果（true=显示 / false=隐藏 / null=未收集，开局后按原投票流程）
+     * @param weatherOverride 天气投票结果（"DEFAULT"=本局跟随真实天气；其余=会话覆盖天气值；
+     *                       null=本局走地图配置。仅地图配置了非 DEFAULT 天气时才可能非 null）
      */
     void startMatchFromQueue(String mapId, String mode, List<UUID> queued,
-                             Map<UUID, String> teamPrefs, Boolean nameTagsShow) {
+                             Map<UUID, String> teamPrefs, Boolean nameTagsShow, String weatherOverride) {
         ServerWorld world = getWorld();
         if (world == null) return;
 
@@ -433,9 +435,10 @@ public class QueueManager implements QueueApi {
         }
 
         // 【作用】调用对局管理器开局；失败（地图冷却/占用等）时节流提示，玩家保留在队列中。
-        //        teamPrefs 供爆破图阵营分配（T 偏好→红队并预指定红=T），nameTagsShow 预决定名牌显示
+        //        teamPrefs 供爆破图阵营分配（T 偏好→红队并预指定红=T），nameTagsShow 预决定名牌显示，
+        //        weatherOverride 写入会话（本局天气投票结果）
         if (!MatchManager.getInstance().startMatch(mapId, isCompetitiveMode(mode), redPlayers, bluePlayers,
-                teamPrefs, nameTagsShow)) {
+                teamPrefs, nameTagsShow, weatherOverride)) {
             // 节流：同一（地图, 模式）队列 10 秒内不重复发送失败提示，避免刷屏
             String failKey = queueKey(mapId, mode);
             long now = System.currentTimeMillis();

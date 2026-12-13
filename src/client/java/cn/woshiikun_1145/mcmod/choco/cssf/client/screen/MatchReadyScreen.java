@@ -240,6 +240,7 @@ public class MatchReadyScreen extends Screen {
 
         // 问题/说明文字（居中）
         String question = voteStep() ? LangUtil.trs("cssf.gui.ready.q_vote")
+                : weatherStep() ? LangUtil.trs("cssf.gui.ready.q_weather")
                 : teamStep() ? LangUtil.trs("cssf.gui.ready.q_team") : LangUtil.trs("cssf.gui.ready.q_nametags");
         context.drawCenteredTextWithShadow(textRenderer, Text.literal(question), cx, y,
                 withAnimAlpha(ModernUi.TEXT_PRIMARY, anim));
@@ -263,6 +264,16 @@ public class MatchReadyScreen extends Screen {
                     "YES", mouseX, mouseY, anim, true);
             bx = drawChoiceButton(context, bx + 10, y, BTN_W, LangUtil.trs("cssf.gui.ready.row_no"),
                     "NO", mouseX, mouseY, anim, true);
+            drawChoiceButton(context, bx + 10, y, BTN_W, LangUtil.trs("cssf.gui.ready.row_abstain"),
+                    "ABSTAIN", mouseX, mouseY, anim, true);
+        } else if (weatherStep()) {
+            // 天气投票：使用配置天气 / 跟随真实天气 / 弃权（与开局投票同款三按钮样式）
+            int totalW = BTN_W * 3 + 10 * 2;
+            int bx = cx - totalW / 2;
+            bx = drawChoiceButton(context, bx, y, BTN_W, LangUtil.trs("cssf.gui.ready.btn_weather_use"),
+                    "USE", mouseX, mouseY, anim, true);
+            bx = drawChoiceButton(context, bx + 10, y, BTN_W, LangUtil.trs("cssf.gui.ready.btn_weather_skip"),
+                    "SKIP", mouseX, mouseY, anim, true);
             drawChoiceButton(context, bx + 10, y, BTN_W, LangUtil.trs("cssf.gui.ready.row_abstain"),
                     "ABSTAIN", mouseX, mouseY, anim, true);
         } else if (teamStep()) {
@@ -376,9 +387,11 @@ public class MatchReadyScreen extends Screen {
         context.drawCenteredTextWithShadow(textRenderer, Text.literal(LangUtil.trs("cssf.gui.ready.vote_panel_title")),
                 x + w / 2, y + 4, withAnimAlpha(accent, anim));
         String yesLabel = voteStep() ? LangUtil.trs("cssf.gui.ready.row_yes")
+                : weatherStep() ? LangUtil.trs("cssf.gui.ready.btn_weather_use")
                 : teamStep() ? LangUtil.trs("cssf.gui.ready.btn_t")
                 : LangUtil.trs("cssf.gui.ready.row_show");
         String noLabel = voteStep() ? LangUtil.trs("cssf.gui.ready.row_no")
+                : weatherStep() ? LangUtil.trs("cssf.gui.ready.btn_weather_skip")
                 : teamStep() ? LangUtil.trs("cssf.gui.ready.btn_ct")
                 : LangUtil.trs("cssf.gui.ready.row_hide");
         drawVoteRow(context, x + 8, w - 16, y + 18, yesLabel, voteGroups.get("yes"), anim);
@@ -425,6 +438,11 @@ public class MatchReadyScreen extends Screen {
         return MatchReadyPayload.STEP_START_VOTE.equals(step);
     }
 
+    /** 【作用】当前步骤是否为天气投票（地图配置了天气时的开局流程插入步）。 */
+    private boolean weatherStep() {
+        return MatchReadyPayload.STEP_WEATHER.equals(step);
+    }
+
     /** 【作用】当前步骤是否为队伍偏好。 */
     private boolean teamStep() {
         return MatchReadyPayload.STEP_TEAM.equals(step);
@@ -441,10 +459,13 @@ public class MatchReadyScreen extends Screen {
                         return true;
                     }
                     if (!submitted) {
-                        // 按步骤路由回包动作：开局投票（YES/NO/ABSTAIN）/ 队伍偏好 / 名牌投票
+                        // 按步骤路由回包动作：开局投票（YES/NO/ABSTAIN）/ 天气投票（USE/SKIP/ABSTAIN）/
+                        // 队伍偏好 / 名牌投票
                         MatchActionPayload.ActionType action;
                         if (voteStep()) {
                             action = MatchActionPayload.ActionType.MATCH_READY_START_VOTE;
+                        } else if (weatherStep()) {
+                            action = MatchActionPayload.ActionType.MATCH_READY_WEATHER;
                         } else if (teamStep()) {
                             action = MatchActionPayload.ActionType.MATCH_READY_TEAM;
                         } else {

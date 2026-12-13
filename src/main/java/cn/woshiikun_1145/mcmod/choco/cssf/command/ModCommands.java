@@ -97,7 +97,8 @@ public class ModCommands {
             "minplayers", "cooldownseconds", "minredplayers", "minblueplayers", "preparetime",
             "boundarywarningtime", "boundarypenaltykills", "kickcooldownseconds",
             "reinforcementmode", "maxredplayers", "maxblueplayers", "reinforceable",
-            "dimension", "background", "shopitems", "shopcolumns", "gametype", "bombsites", "bombsettings"
+            "dimension", "background", "shopitems", "shopcolumns", "gametype", "bombsites", "bombsettings",
+            "weather", "time", "defaultgear", "bombshop"
     };
 
     /** 地图背景图字段（Base64）最大长度（字符），超过拒绝写入（配置界面同规则校验） */
@@ -1681,6 +1682,7 @@ public class ModCommands {
             case "quicktimeout" -> global.getQuickTimeout() + LangUtil.trs("cssf.cmd.data.seconds_suffix");
             case "gear" -> gearListText(global);
             case "mvpmusicurl" -> global.getMvpMusicUrl().isEmpty() ? LangUtil.trs("cssf.cmd.data.mvpurl_none") : global.getMvpMusicUrl();
+            case "economy" -> economyListText(global.getBombEconomy());
             default -> null;
         };
         if (value == null) {
@@ -1712,49 +1714,62 @@ public class ModCommands {
                 global.setQuickTimeout(v);
             }
             case "gear" -> {
-                if (t.length == 0) {
-                    ctx.getSource().sendMessage(LangUtil.tr("cssf.cmd.data.gear_usage", String.join(" ", GEAR_SLOTS)));
+                // 【共用】装备槽位编辑逻辑与本图 defaultgear（applyMapFieldEdit）同款，抽 applyGearListEdit
+                String err = applyGearListEdit(global.getDefaultGear(), t);
+                if (err != null) {
+                    ctx.getSource().sendMessage(Text.literal(err));
                     return 0;
                 }
-                switch (t[0].toLowerCase()) {
-                    case "set" -> {
-                        if (t.length < 3) {
-                            ctx.getSource().sendMessage(LangUtil.tr("cssf.cmd.data.gear_set_usage"));
-                            return 0;
-                        }
-                        String slot = t[1].toLowerCase();
-                        if (!isValidGearSlot(slot)) {
-                            ctx.getSource().sendMessage(LangUtil.tr("cssf.cmd.data.gear_bad_slot",
-                                    t[1], String.join(" ", GEAR_SLOTS)));
-                            return 0;
-                        }
-                        // 物品ID/SNBT 可能含空格，槽位之后全部合并为物品串；
-                        // 按规范全称键覆盖同槽旧配置（简写与全称指向同一装备栏时互相覆盖，不产生重复条目），
-                        // 落盘槽位统一写为 armor.*/weapon.* 全称（简写输入自动替换为全称）
-                        String itemId = String.join(" ", Arrays.copyOfRange(t, 2, t.length));
-                        String slotKey = GearSlots.canonicalKey(slot);
-                        global.getDefaultGear().removeIf(s -> GearSlots.canonicalKey(s.getSlot()).equals(slotKey));
-                        global.getDefaultGear().add(new GlobalConfig.EquipSlot(slotKey, itemId));
-                    }
-                    case "remove" -> {
-                        if (t.length != 2) {
-                            ctx.getSource().sendMessage(LangUtil.tr("cssf.cmd.data.gear_remove_usage"));
-                            return 0;
-                        }
-                        String slot = t[1].toLowerCase();
-                        String slotKey = GearSlots.canonicalKey(slot);
-                        boolean removed = global.getDefaultGear().removeIf(s -> GearSlots.canonicalKey(s.getSlot()).equals(slotKey));
-                        if (!removed) {
-                            ctx.getSource().sendMessage(LangUtil.tr("cssf.cmd.data.gear_not_configured"));
-                            return 0;
-                        }
-                    }
-                    case "clear" -> global.getDefaultGear().clear();
-                    default -> {
-                        ctx.getSource().sendMessage(LangUtil.tr("cssf.cmd.data.gear_unknown_sub", t[0]));
+            }
+            case "economy" -> {
+                // 爆破图经济参数：economy <字段> <值>（12 个整数字段 + casual 0~1 小数）
+                if (t.length != 2) {
+                    ctx.getSource().sendMessage(LangUtil.tr("cssf.cmd.data.economy_usage"));
+                    return 0;
+                }
+                String f2 = t[0].toLowerCase();
+                GlobalConfig.BombEconomy eco = global.getBombEconomy();
+                if ("casual".equals(f2)) {
+                    double v;
+                    try {
+                        v = Double.parseDouble(t[1]);
+                    } catch (NumberFormatException e) {
+                        ctx.getSource().sendMessage(LangUtil.tr("cssf.cmd.data.economy_double"));
                         return 0;
                     }
+                    if (v < 0 || v > 1) {
+                        ctx.getSource().sendMessage(LangUtil.tr("cssf.cmd.data.economy_double"));
+                        return 0;
+                    }
+                    eco.setCasualMoneyMultiplier(v);
+                } else {
+                    Integer v = parseIntOrNull(t[1]);
+                    if (v == null || v < 0) {
+                        ctx.getSource().sendMessage(LangUtil.tr("cssf.cmd.data.economy_int", f2));
+                        return 0;
+                    }
+                    switch (f2) {
+                        case "start" -> eco.setStartMoney(v);
+                        case "max" -> eco.setMaxMoney(v);
+                        case "kill" -> eco.setKillReward(v);
+                        case "plant" -> eco.setPlantReward(v);
+                        case "defuse" -> eco.setDefuseReward(v);
+                        case "winelim" -> eco.setWinBonusElimination(v);
+                        case "winobj" -> eco.setWinBonusObjective(v);
+                        case "losebase" -> eco.setLoseBonusBase(v);
+                        case "loseinc" -> eco.setLoseBonusStep(v);
+                        case "losetop" -> eco.setLoseBonusMax(v);
+                        case "buywindow" -> eco.setBuyWindowSeconds(v);
+                        case "defuserprice" -> eco.setDefuserPrice(v);
+                        default -> {
+                            ctx.getSource().sendMessage(LangUtil.tr("cssf.cmd.data.economy_unknown", f2));
+                            return 0;
+                        }
+                    }
                 }
+                // 【写回】getBombEconomy 在 JSON 缺字段时返回兜底新实例，必须显式 set 回防编辑丢失
+                //（与 ConfigScreen 经济页同口径）
+                global.setBombEconomy(eco);
             }
             case "mvpmusicurl" -> {
                 // 空值 = 清除配置（客户端不播放 MVP 音乐）；非空必须是 http(s) 地址
@@ -1779,6 +1794,7 @@ public class ModCommands {
         String shown = switch (field) {
             case "quicktimeout" -> global.getQuickTimeout() + LangUtil.trs("cssf.cmd.data.seconds_suffix");
             case "mvpmusicurl" -> global.getMvpMusicUrl().isEmpty() ? LangUtil.trs("cssf.cmd.data.mvpurl_none") : global.getMvpMusicUrl();
+            case "economy" -> economyListText(global.getBombEconomy());
             default -> gearListText(global);
         };
         ctx.getSource().sendMessage(LangUtil.tr("cssf.cmd.data.edit_global_ok", field, shown));
@@ -1882,9 +1898,13 @@ public class ModCommands {
         return sb.toString();
     }
 
-    /** 默认装备列表展示文本 */
+    /** 默认装备列表展示文本（全局默认装备） */
     private static String gearListText(GlobalConfig global) {
-        List<GlobalConfig.EquipSlot> gear = global.getDefaultGear();
+        return gearListText(global.getDefaultGear());
+    }
+
+    /** 装备槽位列表展示文本（全局 gear 与本图 defaultgear 共用） */
+    private static String gearListText(List<GlobalConfig.EquipSlot> gear) {
         if (gear == null || gear.isEmpty()) return LangUtil.trs("cssf.cmd.data.value_empty");
         StringBuilder sb = new StringBuilder(LangUtil.trs("cssf.cmd.data.count_xiang", gear.size()));
         for (int i = 0; i < gear.size(); i++) {
@@ -1892,6 +1912,167 @@ public class ModCommands {
             sb.append(gear.get(i).getSlot()).append("=").append(gear.get(i).getItemId());
         }
         return sb.toString();
+    }
+
+    /**
+     * 【作用】装备槽位列表编辑（set/remove/clear）：全局 gear（dataEditGlobal）与本图 defaultgear
+     *         （applyMapFieldEdit）共用。set 按规范全称键覆盖同槽旧配置（简写输入自动替换为全称，
+     *         槽位之后全部 tokens 合并为物品串）；remove 按槽删除；clear 清空。
+     * 参数：gear 目标装备列表（就地修改）；t 子操作 tokens（t[0]=set/remove/clear）
+     * 返回值：null = 成功；否则可直接发给玩家的错误消息
+     */
+    private static String applyGearListEdit(List<GlobalConfig.EquipSlot> gear, String[] t) {
+        if (t.length == 0) return LangUtil.trs("cssf.cmd.data.gear_usage", String.join(" ", GEAR_SLOTS));
+        switch (t[0].toLowerCase()) {
+            case "set" -> {
+                if (t.length < 3) return LangUtil.trs("cssf.cmd.data.gear_set_usage");
+                String slot = t[1].toLowerCase();
+                if (!isValidGearSlot(slot)) {
+                    return LangUtil.trs("cssf.cmd.data.gear_bad_slot", t[1], String.join(" ", GEAR_SLOTS));
+                }
+                String itemId = String.join(" ", Arrays.copyOfRange(t, 2, t.length));
+                String slotKey = GearSlots.canonicalKey(slot);
+                gear.removeIf(s -> GearSlots.canonicalKey(s.getSlot()).equals(slotKey));
+                gear.add(new GlobalConfig.EquipSlot(slotKey, itemId));
+            }
+            case "remove" -> {
+                if (t.length != 2) return LangUtil.trs("cssf.cmd.data.gear_remove_usage");
+                String slotKey = GearSlots.canonicalKey(t[1].toLowerCase());
+                boolean removed = gear.removeIf(s -> GearSlots.canonicalKey(s.getSlot()).equals(slotKey));
+                if (!removed) return LangUtil.trs("cssf.cmd.data.gear_not_configured");
+            }
+            case "clear" -> gear.clear();
+            default -> { return LangUtil.trs("cssf.cmd.data.gear_unknown_sub", t[0]); }
+        }
+        return null;
+    }
+
+    /**
+     * 【作用】解析商店商品 tokens（物品ID [价格] [限购]，兼容 "minecraft:cooked_beef 64" 数量后缀
+     *         消歧：末 1~2 位纯数字视为价格/限购）并加入列表——shopitems / bombshop 列内商品 /
+     *         bombshop 装备列附加商品共用。
+     * 参数：items 目标商品列表（就地 add）；tokens 从物品ID 开始的 tokens（不含子操作词）
+     * 返回值：null = 成功；否则错误消息
+     */
+    private static String applyShopItemAdd(List<GlobalConfig.ShopItem> items, String[] tokens) {
+        if (tokens.length == 0) return LangUtil.trs("cssf.cmd.data.shopedit_add_usage");
+        Integer price = 0;
+        Integer maxP = 0;
+        int itemEnd = tokens.length;
+        if (tokens.length >= 3) {
+            Integer p = parseIntOrNull(tokens[tokens.length - 2]);
+            Integer m = parseIntOrNull(tokens[tokens.length - 1]);
+            if (p != null && m != null) {
+                price = p;
+                maxP = m;
+                itemEnd -= 2;
+            }
+        }
+        if (itemEnd == tokens.length && tokens.length >= 2) {
+            Integer p = parseIntOrNull(tokens[tokens.length - 1]);
+            if (p != null) {
+                price = p;
+                itemEnd -= 1;
+            }
+        }
+        if (price < 0 || maxP < 0) return LangUtil.trs("cssf.cmd.data.shopedit_negative");
+        String itemId = String.join(" ", Arrays.copyOfRange(tokens, 0, itemEnd));
+        if (itemId.isBlank()) return LangUtil.trs("cssf.cmd.data.shopedit_item_empty");
+        items.add(new GlobalConfig.ShopItem(itemId, price, maxP));
+        return null;
+    }
+
+    /**
+     * 【作用】爆破图购买页 T/CT 分类列编辑（add/remove/clear/item add/item remove）。
+     * 参数：cols 目标分类列列表（就地修改）；t 子操作 tokens（t[0]=add/remove/clear/item）
+     * 返回值：null = 成功；否则错误消息
+     */
+    private static String applyBombShopColumnEdit(List<MapConfig.ShopColumn> cols, String[] t) {
+        switch (t[0].toLowerCase()) {
+            case "add" -> {
+                if (t.length != 2) return LangUtil.trs("cssf.cmd.data.bombshop_add_usage");
+                cols.add(new MapConfig.ShopColumn(t[1]));
+            }
+            case "remove" -> {
+                if (t.length != 2) return LangUtil.trs("cssf.cmd.data.bombshop_remove_usage");
+                Integer idx = parseIntOrNull(t[1]);
+                if (idx == null || idx < 0 || idx >= cols.size()) {
+                    return LangUtil.trs("cssf.cmd.data.bombshop_column_index", cols.size());
+                }
+                cols.remove((int) idx);
+            }
+            case "clear" -> cols.clear();
+            case "item" -> {
+                if (t.length < 3) return LangUtil.trs("cssf.cmd.data.bombshop_usage");
+                Integer colIdx = parseIntOrNull(t[1]);
+                if (colIdx == null || colIdx < 0 || colIdx >= cols.size()) {
+                    return LangUtil.trs("cssf.cmd.data.bombshop_column_index", cols.size());
+                }
+                List<GlobalConfig.ShopItem> items = new ArrayList<>(cols.get(colIdx).getItems());
+                switch (t[2].toLowerCase()) {
+                    case "add" -> {
+                        String err = applyShopItemAdd(items, Arrays.copyOfRange(t, 3, t.length));
+                        if (err != null) return err;
+                    }
+                    case "remove" -> {
+                        if (t.length != 4) return LangUtil.trs("cssf.cmd.data.bombshop_item_remove_usage");
+                        Integer itIdx = parseIntOrNull(t[3]);
+                        if (itIdx == null || itIdx < 0 || itIdx >= items.size()) {
+                            return LangUtil.trs("cssf.cmd.data.shop_index_invalid", items.size());
+                        }
+                        items.remove((int) itIdx);
+                    }
+                    default -> { return LangUtil.trs("cssf.cmd.data.bombshop_usage"); }
+                }
+                cols.get(colIdx).setItems(items);
+            }
+            default -> { return LangUtil.trs("cssf.cmd.data.bombshop_usage"); }
+        }
+        return null;
+    }
+
+    /**
+     * 【作用】爆破图购买页第 1 列（装备列）附加商品编辑（add/remove/clear）：
+     *         add 的 tokens 末位可为 t/ct/both（商品适用队伍，缺省 BOTH）。
+     * 参数：col1 目标附加商品列表（就地修改）；t 子操作 tokens（t[0]=add/remove/clear）
+     * 返回值：null = 成功；否则错误消息
+     */
+    private static String applyBombShopCol1Edit(List<GlobalConfig.ShopItem> col1, String[] t) {
+        switch (t[0].toLowerCase()) {
+            case "add" -> {
+                String team = "BOTH";
+                String[] toks = t;
+                if (toks.length >= 2) {
+                    String last = toks[toks.length - 1].toLowerCase();
+                    if (last.equals("t") || last.equals("ct") || last.equals("both")) {
+                        team = toks[toks.length - 1].toUpperCase();
+                        toks = Arrays.copyOfRange(toks, 0, toks.length - 1);
+                    }
+                }
+                String err = applyShopItemAdd(col1, Arrays.copyOfRange(toks, 1, toks.length));
+                if (err != null) return err;
+                col1.get(col1.size() - 1).setTeam(team);
+            }
+            case "remove" -> {
+                if (t.length != 2) return LangUtil.trs("cssf.cmd.data.bombshop_item_remove_usage");
+                Integer idx = parseIntOrNull(t[1]);
+                if (idx == null || idx < 0 || idx >= col1.size()) {
+                    return LangUtil.trs("cssf.cmd.data.shop_index_invalid", col1.size());
+                }
+                col1.remove((int) idx);
+            }
+            case "clear" -> col1.clear();
+            default -> { return LangUtil.trs("cssf.cmd.data.bombshop_usage"); }
+        }
+        return null;
+    }
+
+    /** 【作用】爆破图经济参数一览文本（get/edit global economy 展示）。 */
+    private static String economyListText(GlobalConfig.BombEconomy e) {
+        return LangUtil.trs("cssf.cmd.data.economy_list",
+                e.getStartMoney(), e.getMaxMoney(), e.getKillReward(), e.getPlantReward(), e.getDefuseReward(),
+                e.getWinBonusElimination(), e.getWinBonusObjective(), e.getLoseBonusBase(), e.getLoseBonusStep(),
+                e.getLoseBonusMax(), e.getBuyWindowSeconds(), e.getDefuserPrice(), e.getCasualMoneyMultiplier());
     }
 
     /** 地图字段的单值展示文本（未知字段返回 null） */
@@ -1922,6 +2103,12 @@ public class ModCommands {
             case "maxblueplayers" -> String.valueOf(map.getMaxBluePlayers());
             case "reinforceable" -> String.valueOf(map.isReinforceable());
             case "dimension" -> map.getDimension();
+            case "weather" -> map.getWeatherOverride();
+            case "time" -> {
+                // 预设值直接展示；自定义刻数附上实际刻数便于核对
+                String v = map.getTimeOverride();
+                yield "DEFAULT".equals(v) ? v : v + " (" + map.getEffectiveTimeTicks() + ")";
+            }
             case "background" -> map.getBackgroundBase64().isEmpty()
                     ? LangUtil.trs("cssf.cmd.data.value_none")
                     : LangUtil.trs("cssf.cmd.data.badge_base64_chars", map.getBackgroundBase64().length());
@@ -1946,8 +2133,15 @@ public class ModCommands {
                 yield LangUtil.trs("cssf.cmd.data.bombsettings_fmt",
                         s.getRoundTimeSeconds(), s.getC4TimerSeconds(), s.getPlantTimeSeconds(),
                         s.getDefuseSeconds(), s.getDefuseKitSeconds(), s.getRoundIntermissionSeconds(),
-                        s.getExplosionSoundRange(), s.getExplosionM(), s.getExplosionH(),
+                        s.getExplosionSoundRange(), s.getBeepSoundRange(), s.getExplosionM(), s.getExplosionH(),
                         s.getExplosionLA(), s.getExplosionLB(), s.getExplosionBackDamage());
+            }
+            case "defaultgear" -> gearListText(map.getDefaultGear());
+            case "bombshop" -> {
+                String col1 = map.getShopColumn1Items().isEmpty()
+                        ? LangUtil.trs("cssf.cmd.data.value_none")
+                        : shopListText(map.getShopColumn1Items());
+                yield shopColumnsText(map) + "\n" + LangUtil.trs("cssf.cmd.data.bombshop_col1_prefix") + col1;
             }
             default -> null;
         };
@@ -2008,6 +2202,22 @@ public class ModCommands {
                 else if (t[0].equalsIgnoreCase("ALWAYS")) map.setReinforcementMode("ALWAYS");
                 else return LangUtil.trs("cssf.cmd.data.mapedit_invalid_value", t[0], "CONDITIONAL ALWAYS");
             }
+            // 天气覆盖：DEFAULT=跟随真实天气；CLEAR/RAIN/THUNDER/SNOW 为对局内客户端视角固定天气
+            case "weather" -> {
+                if (t.length != 1) return LangUtil.trs("cssf.cmd.data.mapedit_invalid_value", value, "DEFAULT CLEAR RAIN THUNDER SNOW");
+                if (!MapConfig.WEATHER_VALUES.contains(t[0].toUpperCase()))
+                    return LangUtil.trs("cssf.cmd.data.mapedit_invalid_value", t[0], "DEFAULT CLEAR RAIN THUNDER SNOW");
+                map.setWeatherOverride(t[0]);
+            }
+            // 时间覆盖：DEFAULT=跟随真实时间；DAY/DUSK/NIGHT 预设或 0~24000 自定义刻数（读取时统一归一校验）
+            case "time" -> {
+                if (t.length != 1) return LangUtil.trs("cssf.cmd.data.mapedit_invalid_value", value, "DEFAULT DAY DUSK NIGHT 0~24000");
+                String upper = t[0].toUpperCase();
+                boolean valid = MapConfig.TIME_PRESET_VALUES.contains(upper)
+                        || (upper.matches("[0-9]+") && upper.length() <= 5 && Long.parseLong(upper) <= 24000);
+                if (!valid) return LangUtil.trs("cssf.cmd.data.mapedit_invalid_value", t[0], "DEFAULT DAY DUSK NIGHT 0~24000");
+                map.setTimeOverride(t[0]);
+            }
             case "boundary", "redboundary", "blueboundary" -> {
                 MapConfig.Boundary b = switch (field) {
                     case "boundary" -> map.getBoundary();
@@ -2061,32 +2271,9 @@ public class ModCommands {
                 if (t.length == 0) return LangUtil.trs("cssf.cmd.data.shopedit_usage");
                 switch (t[0].toLowerCase()) {
                     case "add" -> {
-                        if (t.length < 2) return LangUtil.trs("cssf.cmd.data.shopedit_add_usage");
-                        // 末尾两个纯数字 token 解析为价格与限购，其余合并为物品ID
-                        //（兼容 "minecraft:cooked_beef 64" 数量后缀：此时需同时给价格与限购以消歧）
-                        Integer price = 0;
-                        Integer maxP = 0;
-                        int itemEnd = t.length;
-                        if (t.length >= 4) {
-                            Integer p = parseIntOrNull(t[t.length - 2]);
-                            Integer m = parseIntOrNull(t[t.length - 1]);
-                            if (p != null && m != null) {
-                                price = p;
-                                maxP = m;
-                                itemEnd -= 2;
-                            }
-                        }
-                        if (itemEnd == t.length && t.length >= 3) {
-                            Integer p = parseIntOrNull(t[t.length - 1]);
-                            if (p != null) {
-                                price = p;
-                                itemEnd -= 1;
-                            }
-                        }
-                        if (price < 0 || maxP < 0) return LangUtil.trs("cssf.cmd.data.shopedit_negative");
-                        String itemId = String.join(" ", Arrays.copyOfRange(t, 1, itemEnd));
-                        if (itemId.isBlank()) return LangUtil.trs("cssf.cmd.data.shopedit_item_empty");
-                        items.add(new GlobalConfig.ShopItem(itemId, price, maxP));
+                        // 【共用】商品解析与本图 bombshop 列内商品/装备列附加商品同款（applyShopItemAdd）
+                        String err = applyShopItemAdd(items, Arrays.copyOfRange(t, 1, t.length));
+                        if (err != null) return err;
                     }
                     case "remove" -> {
                         if (t.length != 2) return LangUtil.trs("cssf.cmd.data.remove_index_usage");
@@ -2168,7 +2355,7 @@ public class ModCommands {
                 if (t.length != 2) return LangUtil.trs("cssf.cmd.data.bombsettings_usage");
                 String f2 = t[0].toLowerCase();
                 switch (f2) {
-                    case "roundtime", "c4timer", "planttime", "defusetime", "defusekittime", "intermission", "soundrange" -> {
+                    case "roundtime", "c4timer", "planttime", "defusetime", "defusekittime", "intermission", "soundrange", "beep" -> {
                         Integer v = parseIntOrNull(t[1]);
                         if (v == null) return LangUtil.trs("cssf.cmd.data.bombsettings_int", f2);
                         switch (f2) {
@@ -2178,6 +2365,7 @@ public class ModCommands {
                             case "defusetime" -> s.setDefuseSeconds(v);
                             case "defusekittime" -> s.setDefuseKitSeconds(v);
                             case "intermission" -> s.setRoundIntermissionSeconds(v);
+                            case "beep" -> s.setBeepSoundRange(v);
                             default -> s.setExplosionSoundRange(v);
                         }
                     }
@@ -2201,6 +2389,36 @@ public class ModCommands {
                     }
                 }
                 map.setBombSettings(s);
+            }
+            // 本图默认装备：与全局 gear 同款子操作（applyGearListEdit 共用）；空列表 = 回退全局默认装备
+            case "defaultgear" -> {
+                List<GlobalConfig.EquipSlot> gear = new ArrayList<>(map.getDefaultGear());
+                String err = applyGearListEdit(gear, t);
+                if (err != null) return err;
+                map.setDefaultGear(gear);
+            }
+            // 爆破图购买页命令侧编辑：t|ct 分类列增删与列内商品增删、col1 装备列附加商品增删（仅爆破图）
+            case "bombshop" -> {
+                if (!map.isBombMap()) return LangUtil.trs("cssf.cmd.data.bombshop_not_bomb");
+                if (t.length == 0) return LangUtil.trs("cssf.cmd.data.bombshop_usage");
+                switch (t[0].toLowerCase()) {
+                    case "t", "ct" -> {
+                        if (t.length < 2) return LangUtil.trs("cssf.cmd.data.bombshop_usage");
+                        List<MapConfig.ShopColumn> cols = new ArrayList<>(
+                                "t".equals(t[0]) ? map.getShopColumnsT() : map.getShopColumnsCT());
+                        String err = applyBombShopColumnEdit(cols, Arrays.copyOfRange(t, 1, t.length));
+                        if (err != null) return err;
+                        if ("t".equals(t[0])) map.setShopColumnsT(cols);
+                        else map.setShopColumnsCT(cols);
+                    }
+                    case "col1" -> {
+                        List<GlobalConfig.ShopItem> col1 = new ArrayList<>(map.getShopColumn1Items());
+                        String err = applyBombShopCol1Edit(col1, Arrays.copyOfRange(t, 1, t.length));
+                        if (err != null) return err;
+                        map.setShopColumn1Items(col1);
+                    }
+                    default -> { return LangUtil.trs("cssf.cmd.data.bombshop_usage"); }
+                }
             }
             case "background" -> {
                 if (t.length == 1 && t[0].equalsIgnoreCase("clear")) {
@@ -2894,7 +3112,7 @@ public class ModCommands {
     /** data get/edit global 的字段补全 */
     private static CompletableFuture<Suggestions> suggestGlobalFields(CommandContext<ServerCommandSource> ctx,
                                                                       SuggestionsBuilder builder) {
-        for (String field : new String[]{"quicktimeout", "gear", "mvpmusicurl"}) {
+        for (String field : new String[]{"quicktimeout", "gear", "mvpmusicurl", "economy"}) {
             if (field.startsWith(builder.getRemaining().toLowerCase())) builder.suggest(field);
         }
         return builder.buildFuture();

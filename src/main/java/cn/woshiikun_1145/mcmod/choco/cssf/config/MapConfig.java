@@ -93,6 +93,10 @@ public class MapConfig {
     private BombSettings bombSettings;
     /** 本图默认装备（爆破图回合重生/阵亡玩家回装备用；未配置时回退全局默认装备） */
     private List<GlobalConfig.EquipSlot> defaultGear;
+    /** 天气覆盖（对局内客户端视角）：DEFAULT=跟随真实天气；CLEAR=晴 / RAIN=雨 / THUNDER=雷暴（仅氛围不刷闪电）/ SNOW=雪（边界内按下雪渲染） */
+    private String weatherOverride;
+    /** 时间覆盖（对局内客户端视角）：DEFAULT=跟随真实时间；DAY=正午 / DUSK=日落 / NIGHT=午夜，或 0~24000 自定义刻数 */
+    private String timeOverride;
 
     // 出生点短期占用记录（坐标 → 上次选中时间戳），transient 不持久化，用于错开连续刷新
     private transient final java.util.Map<BlockPos, Long> spawnCooldowns;
@@ -133,6 +137,8 @@ public class MapConfig {
         this.bombsites = new ArrayList<>();
         this.bombSettings = new BombSettings();
         this.defaultGear = new ArrayList<>();
+        this.weatherOverride = "DEFAULT";
+        this.timeOverride = "DEFAULT";
         this.spawnCooldowns = new java.util.HashMap<>();
     }
 
@@ -348,6 +354,65 @@ public class MapConfig {
     }
 
     public void setDefaultGear(List<GlobalConfig.EquipSlot> defaultGear) { this.defaultGear = defaultGear; }
+
+    // ==================== 天气/时间覆盖（对局内客户端视角） ====================
+
+    /** 天气覆盖合法值集合（weatherOverride 字段域：DEFAULT 表示跟随真实天气） */
+    public static final java.util.Set<String> WEATHER_VALUES =
+            java.util.Set.of("DEFAULT", "CLEAR", "RAIN", "THUNDER", "SNOW");
+    /** 时间覆盖预设值集合（timeOverride 字段域：DEFAULT 表示跟随真实时间，另有 0~24000 自定义刻数） */
+    public static final java.util.Set<String> TIME_PRESET_VALUES =
+            java.util.Set.of("DEFAULT", "DAY", "DUSK", "NIGHT");
+
+    /**
+     * 【作用】取本图天气覆盖设置（客户端 MatchEnvironmentOverride 与命令反馈共用）：
+     * 大小写不敏感归一为大写；Gson 反序列化缺字段或 JSON 值非法（不在 WEATHER_VALUES）时兜底 DEFAULT（跟随真实天气）。
+     */
+    public String getWeatherOverride() {
+        if (weatherOverride == null || weatherOverride.isEmpty()) return "DEFAULT";
+        String upper = weatherOverride.toUpperCase();
+        return WEATHER_VALUES.contains(upper) ? upper : "DEFAULT";
+    }
+
+    /** 设置天气覆盖（命令侧编辑入口；存原字符串，读取时统一归一校验） */
+    public void setWeatherOverride(String weatherOverride) { this.weatherOverride = weatherOverride; }
+
+    /**
+     * 【作用】取本图时间覆盖设置（客户端 MatchEnvironmentOverride 与命令反馈共用）：
+     * 大小写不敏感归一为大写；Gson 缺字段或值非法（不在预设集合且非 0~24000 数字）时兜底 DEFAULT（跟随真实时间）。
+     */
+    public String getTimeOverride() {
+        if (timeOverride == null || timeOverride.isEmpty()) return "DEFAULT";
+        String upper = timeOverride.toUpperCase();
+        if (TIME_PRESET_VALUES.contains(upper)) return upper;
+        // 自定义刻数：允许 0~24000 的纯数字串（限 5 位防 parseLong 溢出），其余一律视为未配置
+        if (upper.matches("[0-9]+") && upper.length() <= 5) {
+            long ticks = Long.parseLong(upper);
+            if (ticks >= 0 && ticks <= 24000) return upper;
+        }
+        return "DEFAULT";
+    }
+
+    /** 设置时间覆盖（命令侧编辑入口；存原字符串，读取时统一归一校验） */
+    public void setTimeOverride(String timeOverride) { this.timeOverride = timeOverride; }
+
+    /**
+     * 【作用】把时间覆盖解析为对局内客户端生效的绝对刻数（0~24000）：
+     * DAY=6000（正午）、DUSK=12600（日落）、NIGHT=18000（午夜）、纯数字直取；
+     * 未配置（DEFAULT）返回 -1（客户端据此走原版真实时间）。
+     * 【被谁使用】客户端 MatchEnvironmentOverride.getTimeOfDay 覆盖；ModCommands 设置反馈展示。
+     */
+    public long getEffectiveTimeTicks() {
+        String time = getTimeOverride();
+        return switch (time) {
+            case "DAY" -> 6000L;
+            case "DUSK" -> 12600L;
+            case "NIGHT" -> 18000L;
+            case "DEFAULT" -> -1L;
+            default -> Long.parseLong(time); // getEffectiveTimeTicks 已校验过纯数字
+        };
+    }
+
 
     public void setId(String id) { this.id = id; }
     public void setDisplayName(String displayName) { this.displayName = displayName; }
@@ -600,6 +665,7 @@ public class MapConfig {
         public void setExplosionLB(double v) { this.explosionLB = v; }
         public void setExplosionBackDamage(double v) { this.explosionBackDamage = v; }
         public void setExplosionSoundRange(int v) { this.explosionSoundRange = v; }
+        public void setBeepSoundRange(int v) { this.beepSoundRange = v; }
         public void setRoundIntermissionSeconds(int v) { this.roundIntermissionSeconds = v; }
     }
 }

@@ -663,6 +663,81 @@ public class ConfigScreen extends Screen {
             addHint(editX, editY, "对局所在维度 ID（如 minecraft:overworld），非法值回退主世界");
             editY += 11;
 
+            // ---- 天气覆盖（对局内客户端视角；不影响服务端真实天气，局外玩家不受影响） ----
+            // 按钮循环切换 DEFAULT→CLEAR→RAIN→THUNDER→SNOW→DEFAULT（按当前值取下一个，非法值回 DEFAULT）
+            String[] weatherCycle = {"DEFAULT", "CLEAR", "RAIN", "THUNDER", "SNOW"};
+            java.util.List<String> weatherList = java.util.Arrays.asList(weatherCycle);
+            rightScrollables.add(new LabelWidget(editX, editY, Text.literal("对局天气:"), 20));
+            ButtonWidget weatherBtn = ButtonWidget.builder(
+                    Text.literal("对局天气: " + editingMap.getWeatherOverride()),
+                    button -> {
+                        editingMap.setWeatherOverride(weatherCycle[(weatherList.indexOf(editingMap.getWeatherOverride()) + 1) % weatherCycle.length]);
+                        button.setMessage(Text.literal("对局天气: " + editingMap.getWeatherOverride()));
+                        hasUnsavedChanges = true;
+                    }
+            ).dimensions(editX + FIELD_OFFSET, editY, 160, 20).build();
+            rightScrollables.add(weatherBtn);
+            editY += ROW_GAP;
+            addHint(editX, editY, "DEFAULT跟随真实；晴/雨/雷暴(仅氛围)/雪(边界内按雪渲染)——仅对局内玩家可见");
+            editY += 11;
+
+            // ---- 时间覆盖（对局内客户端视角；不影响服务端真实时间） ----
+            // 按钮循环切换 DEFAULT→DAY→DUSK→NIGHT→自定义→DEFAULT（数字值=自定义档）；
+            // 自定义档显示刻数输入框（0~24000，非法输入不写入）
+            String[] timeCycle = {"DEFAULT", "DAY", "DUSK", "NIGHT"};
+            java.util.List<String> timeList = java.util.Arrays.asList(timeCycle);
+            String timeNorm = editingMap.getTimeOverride();
+            boolean timeCustom = timeNorm.matches("[0-9]+");
+            rightScrollables.add(new LabelWidget(editX, editY, Text.literal("对局时间:"), 20));
+            ButtonWidget timeBtn = ButtonWidget.builder(
+                    Text.literal("对局时间: " + (timeCustom ? "自定义" : timeNorm)),
+                    button -> {
+                        String cur = editingMap.getTimeOverride();
+                        if (cur.matches("[0-9]+")) {
+                            // 自定义档 → 回 DEFAULT（输入框随重建消失）
+                            editingMap.setTimeOverride("DEFAULT");
+                        } else if ("NIGHT".equals(cur)) {
+                            // 进入自定义档：无数字值时先落默认刻数（输入框随后实时改写）
+                            editingMap.setTimeOverride("6000");
+                        } else {
+                            int idx = timeList.indexOf(cur);
+                            editingMap.setTimeOverride(timeCycle[(idx + 1) % timeCycle.length]);
+                        }
+                        hasUnsavedChanges = true;
+                        clearChildren();
+                        init();
+                    }
+            ).dimensions(editX + FIELD_OFFSET, editY, 160, 20).build();
+            rightScrollables.add(timeBtn);
+            editY += ROW_GAP;
+            addHint(editX, editY, "DEFAULT跟随真实；DAY正午/DUSK日落/NIGHT午夜/自定义刻数(0~24000)");
+            editY += 11;
+
+            // ---- 自定义刻数输入框（仅自定义档显示） ----
+            if (timeCustom) {
+                rightScrollables.add(new LabelWidget(editX, editY, Text.literal("自定义刻数:"), 20));
+                TextFieldWidget timeTicksField = new TextFieldWidget(textRenderer, editX + FIELD_OFFSET, editY, 120, 18, Text.literal(""));
+                timeTicksField.setText(editingMap.getTimeOverride());
+                // 仅允许 0~24000（限 5 位纯数字输入；非法值不写入，保留上次合法配置）
+                timeTicksField.setTextPredicate(s -> s.matches("[0-9]{0,5}"));
+                timeTicksField.setChangedListener(s -> {
+                    if (s.isEmpty()) return;
+                    try {
+                        long ticks = Long.parseLong(s);
+                        if (ticks >= 0 && ticks <= 24000) {
+                            editingMap.setTimeOverride(s);
+                            hasUnsavedChanges = true;
+                        }
+                    } catch (NumberFormatException ignored) {
+                        // 超长数字串：setTextPredicate 已限 5 位，此处兜底不写入
+                    }
+                });
+                rightScrollables.add(timeTicksField);
+                editY += ROW_GAP;
+                addHint(editX, editY, "0~24000（MC 内部时间刻：6000=正午 12600=日落 18000=午夜），非法输入不生效");
+                editY += 11;
+            }
+
             // ---- 商店物品（购买页 5 列网格；爆破模式分类列编辑器见爆破区） ----
             if (!editingMap.isBombMap()) {
             rightScrollables.add(new LabelWidget(editX, editY, Text.literal("商店物品:"), 9));
